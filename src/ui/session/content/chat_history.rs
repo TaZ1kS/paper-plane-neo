@@ -39,6 +39,7 @@ mod imp {
         pub(super) pending_scroll_offset_from_bottom: Cell<Option<f64>>,
         pub(super) pending_prev_upper: Cell<f64>,
         pub(super) last_vadj_value: Cell<f64>,
+        pub(super) last_dist_from_bottom: Cell<f64>,
         pub(super) viewed_message_ids: RefCell<HashSet<i64>>,
         pub(super) viewed_message_ids_changed: Cell<bool>,
         pub(super) viewed_flush_scheduled: Cell<bool>,
@@ -402,8 +403,13 @@ mod imp {
                 move |adj| {
                     let imp = obj.imp();
                     let val = adj.value();
+                    let dist = (adj.upper() - adj.page_size() - val).max(0.0);
                     let prev_val = imp.last_vadj_value.replace(val);
-                    let scrolling_up = val + 0.5 < prev_val;
+                    let prev_dist = imp.last_dist_from_bottom.replace(dist);
+                    // Only treat value decreases as user upward scrolling when distance from the
+                    // bottom actually grew (GTK clamps `value` downward when `upper` shrinks on
+                    // pending-message replacement, keeping `dist` at 0).
+                    let scrolling_up = val + 0.5 < prev_val && dist > prev_dist + 2.0;
 
                     if imp.is_loading_messages.get() {
                         return;
@@ -506,6 +512,8 @@ mod imp {
                             let new_val = (adj.upper() - offset_from_bottom)
                                 .clamp(0.0, (adj.upper() - adj.page_size()).max(0.0));
                             imp.last_vadj_value.set(new_val);
+                            imp.last_dist_from_bottom
+                                .set((adj.upper() - adj.page_size() - new_val).max(0.0));
                             adj.set_value(new_val);
                         }
                     } else if (obj.sticky() || imp.is_auto_scrolling.get())
@@ -514,6 +522,7 @@ mod imp {
                         imp.is_auto_scrolling.set(true);
                         let target = (adj.upper() - adj.page_size()).max(0.0);
                         imp.last_vadj_value.set(target);
+                        imp.last_dist_from_bottom.set(0.0);
                         adj.set_value(target);
                         imp.is_auto_scrolling.set(false);
                     }
@@ -1473,14 +1482,28 @@ impl ChatHistory {
                 #[weak(rename_to = obj)]
                 self,
                 move |_, msg| {
+                    let active_tid = obj.imp().active_forum_topic_id.get();
+                    let in_active_view = active_tid == 0 || msg.forum_topic_id() == active_tid;
                     if msg.is_outgoing() {
                         obj.imp().background.animate();
-                    }
-                    if obj.is_mapped() && obj.parent_window().is_none_or(|w| w.is_active()) {
-                        let active_tid = obj.imp().active_forum_topic_id.get();
-                        if active_tid == 0 || msg.forum_topic_id() == active_tid {
-                            obj.add_to_viewed_message_ids(msg.id());
+                        if in_active_view {
+                            obj.set_sticky(true);
+                            glib::idle_add_local_once(clone!(
+                                #[weak]
+                                obj,
+                                move || {
+                                    if obj.sticky() {
+                                        obj.scroll_down();
+                                    }
+                                }
+                            ));
                         }
+                    }
+                    if obj.is_mapped()
+                        && obj.parent_window().is_none_or(|w| w.is_active())
+                        && in_active_view
+                    {
+                        obj.add_to_viewed_message_ids(msg.id());
                     }
                 }
             ));
@@ -2036,6 +2059,7 @@ impl ChatHistory {
         if let Some(adj) = imp.list_view.vadjustment() {
             let target = (adj.upper() - adj.page_size()).max(0.0);
             imp.last_vadj_value.set(target);
+            imp.last_dist_from_bottom.set(0.0);
             adj.set_value(target);
         }
         imp.is_auto_scrolling.set(false);
