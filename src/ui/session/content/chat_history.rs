@@ -31,6 +31,7 @@ mod imp {
         pub(super) is_auto_scrolling: Cell<bool>,
         pub(super) is_loading_messages: Cell<bool>,
         pub(super) sticky: Cell<bool>,
+        pub(super) pending_scroll_offset_from_bottom: Cell<Option<f64>>,
         pub(super) viewed_message_ids: RefCell<HashSet<i64>>,
         pub(super) viewed_message_ids_changed: Cell<bool>,
         #[template_child]
@@ -43,6 +44,20 @@ mod imp {
         pub(super) list_view: TemplateChild<gtk::ListView>,
         #[template_child]
         pub(super) chat_action_bar: TemplateChild<ui::ChatActionBar>,
+        #[template_child]
+        pub(super) search_entry: TemplateChild<gtk::SearchEntry>,
+        #[template_child]
+        pub(super) search_bar: TemplateChild<gtk::SearchBar>,
+        #[template_child]
+        pub(super) search_results_revealer: TemplateChild<gtk::Revealer>,
+        #[template_child]
+        pub(super) search_results_list: TemplateChild<gtk::ListBox>,
+        #[template_child]
+        pub(super) pinned_revealer: TemplateChild<gtk::Revealer>,
+        #[template_child]
+        pub(super) pinned_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) pinned_close_button: TemplateChild<gtk::Button>,
     }
 
     #[glib::object_subclass]
@@ -148,22 +163,26 @@ mod imp {
                         return;
                     }
 
+                    let at_bottom = adj.upper() <= adj.page_size()
+                        || adj.value() + adj.page_size() >= adj.upper() - 60.0;
+
                     if imp.is_auto_scrolling.get() {
-                        if adj.value() + adj.page_size() >= adj.upper() {
+                        if at_bottom {
                             imp.is_auto_scrolling.set(false);
                             obj.set_sticky(true);
                         }
                     } else {
-                        obj.set_sticky(adj.value() + adj.page_size() >= adj.upper());
+                        obj.set_sticky(at_bottom);
 
-                        if adj.value() >= adj.page_size() * 2.0
-                            && adj.upper() > adj.page_size() * 2.0
-                        {
+                        // Trigger loading older messages when scrolling near the top.
+                        if adj.value() > 300.0 || adj.upper() <= adj.page_size() {
                             return;
                         }
 
                         if let Some(model) = imp.model.borrow().as_ref() {
                             imp.is_loading_messages.set(true);
+                            imp.pending_scroll_offset_from_bottom
+                                .set(Some((adj.upper() - adj.value()).max(0.0)));
 
                             utils::spawn(clone!(
                                 #[weak]
@@ -171,12 +190,22 @@ mod imp {
                                 #[weak]
                                 model,
                                 async move {
-                                    obj.imp().is_loading_messages.set(false);
+                                    let res = model.load_older_messages(25).await;
+                                    let imp = obj.imp();
+                                    imp.is_loading_messages.set(false);
 
-                                    if let Err(model::ChatHistoryError::Tdlib(e)) =
-                                        model.load_older_messages(2).await
-                                    {
-                                        log::warn!("Couldn't load more chat messages: {:?}", e);
+                                    match res {
+                                        Ok(true) => {}
+                                        Ok(false) => {
+                                            imp.pending_scroll_offset_from_bottom.set(None);
+                                        }
+                                        Err(model::ChatHistoryError::Tdlib(e)) => {
+                                            imp.pending_scroll_offset_from_bottom.set(None);
+                                            log::warn!("Couldn't load more chat messages: {:?}", e);
+                                        }
+                                        Err(_) => {
+                                            imp.pending_scroll_offset_from_bottom.set(None);
+                                        }
                                     }
                                 }
                             ));
@@ -188,9 +217,53 @@ mod imp {
             adj.connect_upper_notify(clone!(
                 #[weak]
                 obj,
-                move |_| {
-                    if obj.sticky() || obj.imp().is_auto_scrolling.get() {
+                move |adj| {
+                    let imp = obj.imp();
+                    if let Some(offset_from_bottom) = imp.pending_scroll_offset_from_bottom.take() {
+                        let new_val = (adj.upper() - offset_from_bottom)
+                            .clamp(0.0, (adj.upper() - adj.page_size()).max(0.0));
+                        adj.set_value(new_val);
+                    } else if obj.sticky() || imp.is_auto_scrolling.get() {
                         obj.scroll_down();
+                    }
+                }
+            ));
+
+            // Keep anchored to bottom when on-screen keyboard resizes viewport.
+            adj.connect_page_size_notify(clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    if obj.sticky() {
+                        obj.scroll_down();
+                    }
+                }
+            ));
+
+            // Dismiss pinned banner on close tap.
+            self.pinned_close_button.connect_clicked(clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    obj.imp().pinned_revealer.set_reveal_child(false);
+                }
+            ));
+
+            // In-chat message search.
+            self.search_entry.connect_search_changed(clone!(
+                #[weak]
+                obj,
+                move |entry| {
+                    let query = entry.text().trim().to_string();
+                    obj.run_message_search(query);
+                }
+            ));
+            self.search_bar.connect_search_mode_enabled_notify(clone!(
+                #[weak]
+                obj,
+                move |bar| {
+                    if !bar.is_search_mode() {
+                        obj.imp().search_results_revealer.set_reveal_child(false);
                     }
                 }
             ));
@@ -385,11 +458,11 @@ impl ChatHistory {
 
                 // We need to create a list here so that we can append the sponsored message
                 // to the chat history in the GtkListView using a GtkFlattenListModel
+                // Chronological order: sponsored message appears at the bottom after history.
                 let sponsored_message_list = gio::ListStore::new::<model::SponsoredMessage>();
+                list.append(&model);
                 list.append(&sponsored_message_list);
                 self.request_sponsored_message(chat, &sponsored_message_list);
-
-                list.append(&model);
 
                 gtk::FlattenListModel::new(Some(list)).upcast()
             } else {
@@ -409,27 +482,30 @@ impl ChatHistory {
                     let scrollbar = imp.scrolled_window.vscrollbar();
                     scrollbar.set_visible(false);
 
-                    let adj = imp.list_view.vadjustment().unwrap();
-                    adj.set_value(0.0);
-
-                    while adj.value() == 0.0 {
-                        match model.load_older_messages(2).await {
-                            Ok(can_load_more) => {
-                                if !can_load_more {
-                                    break;
-                                }
-                            }
-                            Err(e) => {
-                                log::warn!("Couldn't load initial history messages: {}", e);
-                                break;
-                            }
+                    // Load initial batch of recent messages (chronological: newest at bottom).
+                    match model.load_older_messages(30).await {
+                        Ok(_) => {}
+                        Err(e) => {
+                            log::warn!("Couldn't load initial history messages: {}", e);
                         }
                     }
+
+                    obj.set_sticky(true);
+                    obj.scroll_down();
+                    // Re-anchor once GTK lays out the newly bound rows.
+                    glib::idle_add_local_once(clone!(
+                        #[weak]
+                        obj,
+                        move || {
+                            if obj.sticky() {
+                                obj.scroll_down();
+                            }
+                        }
+                    ));
 
                     scrollbar.set_visible(true);
 
                     imp.is_loading_messages.set(false);
-                    obj.set_sticky(true);
 
                     obj.view_messages();
                 }
@@ -452,6 +528,9 @@ impl ChatHistory {
             imp.model.replace(Some(model));
 
             perform_chat_action(chat, tdlib::functions::open_chat);
+            self.fetch_pinned_message(chat);
+            imp.search_bar.set_search_mode(false);
+            imp.search_results_revealer.set_reveal_child(false);
         }
 
         imp.chat.set(chat);
@@ -476,8 +555,139 @@ impl ChatHistory {
 
         imp.is_auto_scrolling.set(true);
 
-        imp.scrolled_window
-            .emit_by_name::<bool>("scroll-child", &[&gtk::ScrollType::End, &false]);
+        if let Some(model) = imp.list_view.model() {
+            let n = model.n_items();
+            if n > 0 {
+                imp.list_view
+                    .scroll_to(n - 1, gtk::ListScrollFlags::NONE, None);
+            }
+        }
+        if let Some(adj) = imp.list_view.vadjustment() {
+            adj.set_value((adj.upper() - adj.page_size()).max(0.0));
+        }
+        imp.is_auto_scrolling.set(false);
+        self.set_sticky(true);
+    }
+
+    fn fetch_pinned_message(&self, chat: &model::Chat) {
+        let imp = self.imp();
+        imp.pinned_revealer.set_reveal_child(false);
+        let chat_id = chat.id();
+        let client_id = chat.session_().client_().id();
+
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                let res = tdlib::functions::search_chat_messages(
+                    chat_id,
+                    None,
+                    String::new(),
+                    None,
+                    0,
+                    0,
+                    1,
+                    Some(tdlib::enums::SearchMessagesFilter::Pinned),
+                    client_id,
+                )
+                .await;
+                if let Ok(tdlib::enums::FoundChatMessages::FoundChatMessages(found)) = res {
+                    if let Some(msg) = found.messages.into_iter().next() {
+                        let preview = match msg.content {
+                            tdlib::enums::MessageContent::MessageText(t) => t.text.text,
+                            tdlib::enums::MessageContent::MessagePhoto(p) => {
+                                if p.caption.text.is_empty() {
+                                    gettext("Photo")
+                                } else {
+                                    p.caption.text
+                                }
+                            }
+                            tdlib::enums::MessageContent::MessageVideo(v) => {
+                                if v.caption.text.is_empty() {
+                                    gettext("Video")
+                                } else {
+                                    v.caption.text
+                                }
+                            }
+                            tdlib::enums::MessageContent::MessageDocument(d) => {
+                                d.document.file_name
+                            }
+                            _ => gettext("Pinned message"),
+                        };
+                        let one_line = preview.replace('\n', " ");
+                        let imp = obj.imp();
+                        imp.pinned_label.set_label(&one_line);
+                        imp.pinned_revealer.set_reveal_child(true);
+                    }
+                }
+            }
+        ));
+    }
+
+    fn run_message_search(&self, query: String) {
+        let imp = self.imp();
+        let list = &*imp.search_results_list;
+        while let Some(child) = list.first_child() {
+            list.remove(&child);
+        }
+        if query.is_empty() {
+            imp.search_results_revealer.set_reveal_child(false);
+            return;
+        }
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let chat_id = chat.id();
+        let client_id = chat.session_().client_().id();
+
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                let res = tdlib::functions::search_chat_messages(
+                    chat_id,
+                    None,
+                    query,
+                    None,
+                    0,
+                    0,
+                    20,
+                    None,
+                    client_id,
+                )
+                .await;
+                let imp = obj.imp();
+                let list = &*imp.search_results_list;
+                while let Some(child) = list.first_child() {
+                    list.remove(&child);
+                }
+                if let Ok(tdlib::enums::FoundChatMessages::FoundChatMessages(found)) = res {
+                    if found.messages.is_empty() {
+                        imp.search_results_revealer.set_reveal_child(false);
+                        return;
+                    }
+                    for msg in found.messages {
+                        let snippet = match msg.content {
+                            tdlib::enums::MessageContent::MessageText(t) => t.text.text,
+                            tdlib::enums::MessageContent::MessagePhoto(p) => p.caption.text,
+                            tdlib::enums::MessageContent::MessageVideo(v) => v.caption.text,
+                            tdlib::enums::MessageContent::MessageDocument(d) => {
+                                d.document.file_name
+                            }
+                            _ => gettext("Message"),
+                        };
+                        let row = adw::ActionRow::builder()
+                            .title(snippet.replace('\n', " "))
+                            .build();
+                        row.set_title_lines(1);
+                        list.append(&row);
+                    }
+                    imp.search_results_revealer.set_reveal_child(true);
+                } else {
+                    imp.search_results_revealer.set_reveal_child(false);
+                }
+            }
+        ));
     }
 
     pub(crate) fn view_messages(&self) {

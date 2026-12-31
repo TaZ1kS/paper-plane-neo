@@ -4,6 +4,7 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
+use crate::haptics;
 use crate::ui;
 use crate::utils;
 
@@ -40,6 +41,7 @@ mod imp {
 
         #[template_callback]
         fn on_long_pressed(&self, x: f64, y: f64) {
+            haptics::trigger("button-pressed");
             self.show_message_menu(x as i32, y as i32);
         }
 

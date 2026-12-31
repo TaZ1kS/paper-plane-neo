@@ -515,3 +515,77 @@ splitbutton.small-pill:dir(ltr) > menubutton > button {
   border-top-right-radius: 18px;
   border-bottom-right-radius: 18px;
 }
+
+/* ===== Paper Plane Neo: Mobile & Touch Optimization ===== */
+headerbar button,
+.toolbar button.circular,
+button.scroll-to-bottom {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+listview.chat-history > row {
+  padding: 2px 2px;
+}
+
+messagereactions {
+  margin-top: 4px;
+}
+
+button.reaction-pill {
+  border-radius: 9999px;
+  min-height: 30px;
+  padding: 2px 10px;
+  font-size: small;
+  font-feature-settings: "tnum";
+  background-color: alpha(currentColor, 0.08);
+}
+
+button.reaction-pill.chosen {
+  background-color: alpha(@accent_bg_color, 0.22);
+  border: 1px solid @accent_bg_color;
+}
+
+.video-note-circle {
+  border-radius: 9999px;
+}
+
+.gif-picture {
+  border-radius: 14px;
+}
+
+messagebubble.poll button.poll-option {
+  border-radius: 10px;
+  padding: 6px 8px;
+  min-height: 40px;
+  background-color: alpha(currentColor, 0.05);
+}
+
+progressbar.audio-progress trough,
+progressbar.poll-bar trough {
+  min-height: 4px;
+  border-radius: 9999px;
+}
+
+progressbar.audio-progress progress,
+progressbar.poll-bar progress {
+  min-height: 4px;
+  border-radius: 9999px;
+}
+
+.pinned-banner {
+  background-color: @headerbar_bg_color;
+  border-bottom: 1px solid alpha(currentColor, 0.12);
+  padding: 6px 12px;
+}
+
+.pinned-banner-bar {
+  background-color: @accent_bg_color;
+  border-radius: 2px;
+  min-width: 3px;
+}
+
+.swipe-reply-active {
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+

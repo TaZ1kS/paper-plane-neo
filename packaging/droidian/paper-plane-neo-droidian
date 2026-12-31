@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Wayland/Phosh launcher wrapper for Paper Plane Neo on Droidian.
+export GDK_BACKEND="${GDK_BACKEND:-wayland,x11}"
+export LD_LIBRARY_PATH="/usr/lib/paper-plane-neo${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec /usr/bin/paper-plane-neo "$@"

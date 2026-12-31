@@ -6,4 +6,10 @@ template $PaplMessageRow {
     button: 1;
     released => $on_released() swapped;
   }
+
+  GestureDrag {
+    touch-only: true;
+    drag-update => $on_drag_update() swapped;
+    drag-end => $on_drag_end() swapped;
+  }
 }

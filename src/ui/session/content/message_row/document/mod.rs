@@ -43,6 +43,9 @@ mod imp {
         pub(super) file_name_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub(super) file_size_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) save_button: TemplateChild<gtk::Button>,
+        pub(super) save_handler_id: RefCell<Option<glib::SignalHandlerId>>,
     }
 
     #[glib::object_subclass]
@@ -217,19 +220,61 @@ impl MessageDocument {
                 ))
             }
             FileStatus::Downloaded => {
-                // Open file
+                // Open file via FileLauncher and expose "Save As..." button.
                 if imp.file_thumbnail_picture.file().is_some() {
                     imp.status_indicator.set_visible(false);
                 }
                 let gio_file = gio::File::for_path(&file.local.path);
-                click.connect_released(move |_, _, _, _| {
-                    if let Err(err) = gio::AppInfo::launch_default_for_uri(
-                        &gio_file.uri(),
-                        gio::AppLaunchContext::NONE,
-                    ) {
-                        log::error!("Error: {}", err);
+                let suggested_name = imp.file_name_label.label().to_string();
+                let save_btn = &*imp.save_button;
+                save_btn.set_visible(true);
+                if let Some(old_id) = imp.save_handler_id.take() {
+                    save_btn.disconnect(old_id);
+                }
+                let gio_for_save = gio_file.clone();
+                let save_id = save_btn.connect_clicked(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |_| {
+                        let dialog = gtk::FileDialog::builder()
+                            .title("Save File")
+                            .initial_name(&suggested_name)
+                            .build();
+                        let parent = obj.root().and_then(|r| r.downcast::<gtk::Window>().ok());
+                        let src = gio_for_save.clone();
+                        dialog.save(
+                            parent.as_ref(),
+                            gio::Cancellable::NONE,
+                            move |res| {
+                                if let Ok(dest) = res {
+                                    if let Err(e) = src.copy(
+                                        &dest,
+                                        gio::FileCopyFlags::OVERWRITE,
+                                        gio::Cancellable::NONE,
+                                        None,
+                                    ) {
+                                        log::warn!("Failed to save file: {:?}", e);
+                                    }
+                                }
+                            },
+                        );
                     }
-                })
+                ));
+                imp.save_handler_id.replace(Some(save_id));
+
+                click.connect_released(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |_, _, _, _| {
+                        let launcher = gtk::FileLauncher::new(Some(&gio_file));
+                        let parent = obj.root().and_then(|r| r.downcast::<gtk::Window>().ok());
+                        launcher.launch(parent.as_ref(), gio::Cancellable::NONE, |res| {
+                            if let Err(err) = res {
+                                log::error!("Failed to open file: {}", err);
+                            }
+                        });
+                    }
+                ))
             }
         };
 

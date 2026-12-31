@@ -23,7 +23,11 @@ run_command(
 )
 
 cargo_options = [ '--manifest-path', meson.project_source_root() / 'Cargo.toml' ]
-cargo_options += [ '--target-dir', meson.project_build_root() / 'src' ]
+cargo_target_dir = run_command('sh', '-c', 'printf %s "${CARGO_TARGET_DIR:-}"', check: true).stdout().strip()
+if cargo_target_dir == ''
+  cargo_target_dir = meson.project_build_root() / 'src'
+endif
+cargo_options += [ '--target-dir', cargo_target_dir ]
 
 if get_option('profile') == 'default'
   cargo_options += [ '--release' ]
@@ -34,7 +38,11 @@ else
   message('Building in debug mode')
 endif
 
-cargo_env = [ 'CARGO_HOME=' + meson.project_build_root() / 'cargo-home' ]
+cargo_home = run_command('sh', '-c', 'printf %s "${CARGO_HOME:-}"', check: true).stdout().strip()
+if cargo_home == ''
+  cargo_home = meson.project_build_root() / 'cargo-home'
+endif
+cargo_env = [ 'CARGO_HOME=' + cargo_home ]
 
 custom_target(
   'cargo-build',
@@ -46,18 +54,20 @@ custom_target(
   install_dir: bindir,
   depends: resources,
   command: [
-    'env',
-    cargo_env,
-    cargo, 'build',
-    cargo_options,
-    '&&',
-    'cp', 'src' / rust_target / meson.project_name(), '@OUTPUT@',
+    'sh', '-c',
+    'CARGO_HOME="$1" "$2" build --manifest-path "$3" --target-dir "$4" $5 && cp "$4/$6/$7" "$8"',
+    'sh',
+    cargo_home,
+    cargo.full_path(),
+    meson.project_source_root() / 'Cargo.toml',
+    cargo_target_dir,
+    get_option('profile') == 'default' ? '--release' : '',
+    rust_target,
+    meson.project_name(),
+    '@OUTPUT@',
   ]
 )
 
-cargo = find_program('cargo', required: true)
-cargo_target_dir = meson.project_build_root() / 'target'
-cargo_home = meson.project_build_root() / 'cargo-home'
 manifest_path = meson.project_source_root() / 'Cargo.toml'
 test (
   'clippy',
@@ -72,7 +82,6 @@ test (
   ],
   env: [
     'CARGO_HOME=@0@'.format(cargo_home),
-    'PATH=/app/bin:/usr/bin:/usr/lib/sdk/llvm18/bin:/usr/lib/sdk/rust-stable/bin',
   ],
   timeout: 300, # Give cargo more time
 )

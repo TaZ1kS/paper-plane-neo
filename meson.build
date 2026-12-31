@@ -1,21 +1,21 @@
 project(
-  'paper-plane',
+  'paper-plane-neo',
   'rust',
-  version: '0.1.0-beta.5',
+  version: '0.2.0',
   meson_version: '>= 0.59',
 )
 
 i18n = import('i18n')
 gnome = import('gnome')
 
-base_id = 'app.drey.PaperPlane'
+base_id = 'io.github.taziks.PaperPlaneNeo'
 
 dependency('glib-2.0', version: '>= 2.72')
 dependency('gio-2.0', version: '>= 2.72')
-dependency('gtk4', version: '>= 4.12')
-dependency('libadwaita-1', version: '>= 1.4')
-dependency('shumate-1.0', version: '>= 1')
-dependency('tdjson', version: '== 1.8.19')
+dependency('gtk4', version: '>= 4.14')
+dependency('libadwaita-1', version: '>= 1.6')
+dependency('shumate-1.0', version: '>= 1.2')
+dependency('tdjson', version: '>= 1.8.61')
 
 glib_compile_resources = find_program('glib-compile-resources', required: true)
 glib_compile_schemas = find_program('glib-compile-schemas', required: true)

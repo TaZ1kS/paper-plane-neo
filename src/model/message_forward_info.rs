@@ -79,7 +79,7 @@ glib::wrapper! {
 
 impl MessageForwardInfo {
     pub(crate) fn new(chat: &model::Chat, forward_info: tdlib::types::MessageForwardInfo) -> Self {
-        use tdlib::enums::MessageForwardOrigin::*;
+        use tdlib::enums::MessageOrigin::*;
 
         let origin = match forward_info.origin {
             User(data) => MessageForwardOrigin::User(chat.session_().user(data.sender_user_id)),
@@ -89,21 +89,11 @@ impl MessageForwardInfo {
             },
             Channel(data) => {
                 let chat = chat.session_().chat(data.chat_id);
-                // let message = {
-                //     let weak = glib::WeakRef::new();
-                //     weak.set(chat.history().message_by_id(data.message_id).as_ref());
-                //     weak
-                // };
                 MessageForwardOrigin::Channel {
-                    // author_signature: data.author_signature,
                     chat,
-                    // message,
                 }
             }
             HiddenUser(data) => MessageForwardOrigin::HiddenUser {
-                sender_name: data.sender_name,
-            },
-            MessageImport(data) => MessageForwardOrigin::MessageImport {
                 sender_name: data.sender_name,
             },
         };

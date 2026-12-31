@@ -48,6 +48,8 @@ mod imp {
         pub(super) indicators: TemplateChild<ui::MessageIndicators>,
         #[template_child]
         pub(super) suffix_bin: TemplateChild<adw::Bin>,
+        #[template_child]
+        pub(super) reactions_bin: TemplateChild<adw::Bin>,
     }
 
     #[glib::object_subclass]
@@ -137,6 +139,21 @@ impl MessageBubble {
         let imp = self.imp();
 
         imp.indicators.set_message(message.upcast_ref());
+
+        // Update message reactions pills below bubble.
+        if let Some(existing) = imp
+            .reactions_bin
+            .child()
+            .and_then(|c| c.downcast::<ui::MessageReactions>().ok())
+        {
+            existing.update_from_message(message);
+            imp.reactions_bin.set_visible(existing.is_visible());
+        } else {
+            let reactions = ui::MessageReactions::new();
+            reactions.update_from_message(message);
+            imp.reactions_bin.set_visible(reactions.is_visible());
+            imp.reactions_bin.set_child(Some(&reactions));
+        }
 
         let is_channel = if let model::ChatType::Supergroup(data) = message.chat_().chat_type() {
             data.is_channel()

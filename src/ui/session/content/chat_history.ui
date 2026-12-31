@@ -12,6 +12,12 @@
                   <object class="AdwWindowTitle" id="window_title"/>
                 </child>
                 <child type="end">
+                  <object class="GtkToggleButton" id="search_toggle_button">
+                    <property name="icon-name">system-search-symbolic</property>
+                    <property name="tooltip-text" translatable="yes">Search messages</property>
+                  </object>
+                </child>
+                <child type="end">
                   <object class="GtkMenuButton">
                     <property name="icon-name">view-more-symbolic</property>
                     <property name="menu-model">chat-menu-model</property>
@@ -22,6 +28,93 @@
             <child type="overlay">
               <object class="PaplSnow" id="PaplSnow">
                 <property name="sensitive">False</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child type="top">
+          <object class="GtkSearchBar" id="search_bar">
+            <property name="search-mode-enabled" bind-source="search_toggle_button" bind-property="active" bind-flags="bidirectional"/>
+            <child>
+              <object class="GtkSearchEntry" id="search_entry">
+                <property name="hexpand">True</property>
+                <property name="placeholder-text" translatable="yes">Search in chat…</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child type="top">
+          <object class="GtkRevealer" id="pinned_revealer">
+            <property name="reveal-child">False</property>
+            <child>
+              <object class="GtkBox">
+                <property name="orientation">horizontal</property>
+                <property name="spacing">8</property>
+                <style>
+                  <class name="pinned-banner"/>
+                </style>
+                <child>
+                  <object class="GtkBox">
+                    <style>
+                      <class name="pinned-banner-bar"/>
+                    </style>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkBox">
+                    <property name="orientation">vertical</property>
+                    <property name="hexpand">True</property>
+                    <child>
+                      <object class="GtkLabel">
+                        <property name="label" translatable="yes">Pinned Message</property>
+                        <property name="xalign">0</property>
+                        <style>
+                          <class name="caption-heading"/>
+                          <class name="accent"/>
+                        </style>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkLabel" id="pinned_label">
+                        <property name="xalign">0</property>
+                        <property name="ellipsize">end</property>
+                        <style>
+                          <class name="caption"/>
+                        </style>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkButton" id="pinned_close_button">
+                    <property name="icon-name">window-close-symbolic</property>
+                    <property name="valign">center</property>
+                    <style>
+                      <class name="flat"/>
+                      <class name="circular"/>
+                    </style>
+                  </object>
+                </child>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child type="top">
+          <object class="GtkRevealer" id="search_results_revealer">
+            <property name="reveal-child">False</property>
+            <child>
+              <object class="GtkScrolledWindow">
+                <property name="max-content-height">220</property>
+                <property name="propagate-natural-height">True</property>
+                <property name="hscrollbar-policy">never</property>
+                <child>
+                  <object class="GtkListBox" id="search_results_list">
+                    <property name="selection-mode">none</property>
+                    <style>
+                      <class name="boxed-list"/>
+                    </style>
+                  </object>
+                </child>
               </object>
             </child>
           </object>
@@ -90,7 +183,6 @@
                         <property name="vscroll-policy">natural</property>
                         <property name="child">
                           <object class="GtkListView" id="list_view">
-                            <property name="reversed">True</property>
                             <style>
                               <class name="chat-history"/>
                             </style>

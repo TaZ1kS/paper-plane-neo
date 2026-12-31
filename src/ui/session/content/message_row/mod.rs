@@ -1,3 +1,5 @@
+mod animation;
+mod audio;
 mod base;
 mod bubble;
 mod document;
@@ -6,11 +8,14 @@ mod label;
 mod location;
 mod media_picture;
 mod photo;
+mod poll;
+mod reactions;
 mod reply;
 mod sticker;
 mod text;
 mod venue;
 mod video;
+mod video_note;
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -23,6 +28,8 @@ use gtk::glib;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
+pub(crate) use self::animation::MessageAnimation;
+pub(crate) use self::audio::MessageAudio;
 pub(crate) use self::base::MessageBase;
 pub(crate) use self::base::MessageBaseExt;
 pub(crate) use self::base::MessageBaseImpl;
@@ -34,11 +41,15 @@ pub(crate) use self::label::MessageLabel;
 pub(crate) use self::location::MessageLocation;
 pub(crate) use self::media_picture::MediaPicture;
 pub(crate) use self::photo::MessagePhoto;
+pub(crate) use self::poll::MessagePoll;
+pub(crate) use self::reactions::MessageReactions;
 pub(crate) use self::reply::MessageReply;
 pub(crate) use self::sticker::MessageSticker;
 pub(crate) use self::text::MessageText;
 pub(crate) use self::venue::MessageVenue;
 pub(crate) use self::video::MessageVideo;
+pub(crate) use self::video_note::MessageVideoNote;
+use crate::haptics;
 use crate::model;
 use crate::ui;
 use crate::utils;
@@ -71,6 +82,24 @@ mod imp {
             klass.install_action("message-row.reply", None, move |widget, _, _| {
                 widget.reply()
             });
+            klass.install_action("message-row.copy", None, move |widget, _, _| {
+                widget.copy_text()
+            });
+            klass.install_action("message-row.forward", None, move |widget, _, _| {
+                widget.show_forward_dialog()
+            });
+            klass.install_action(
+                "message-row.react",
+                Some(glib::VariantTy::STRING),
+                move |widget, _, variant| {
+                    if let (Some(emoji), Ok(msg)) = (
+                        variant.and_then(|v| v.str()),
+                        widget.message().downcast::<model::Message>(),
+                    ) {
+                        reactions::toggle_emoji_reaction(&msg, emoji);
+                    }
+                },
+            );
             klass.install_action("message-row.edit", None, move |widget, _, _| widget.edit());
             klass.install_action("message-row.revoke-delete", None, move |widget, _, _| {
                 widget.show_delete_dialog(true)
@@ -144,9 +173,137 @@ impl Row {
 
     #[template_callback]
     fn on_released(&self, n_press: i32, _x: f64, _y: f64) {
-        if n_press == 2 && self.can_reply_to_message() {
+        if n_press == 2 {
+            if let Ok(message) = self.message().downcast::<model::Message>() {
+                reactions::toggle_emoji_reaction(&message, "❤️");
+            }
+        }
+    }
+
+    #[template_callback]
+    fn on_drag_update(&self, offset_x: f64, offset_y: f64) {
+        if !self.can_reply_to_message() {
+            return;
+        }
+        // Horizontal axis lock (leftward swipe-to-reply).
+        if offset_x < -16.0 && offset_x.abs() > offset_y.abs() * 1.5 {
+            self.set_margin_end((-offset_x).min(64.0) as i32);
+        }
+    }
+
+    #[template_callback]
+    fn on_drag_end(&self, offset_x: f64, offset_y: f64) {
+        self.set_margin_end(0);
+        if self.can_reply_to_message() && offset_x <= -56.0 && offset_x.abs() > offset_y.abs() * 1.5
+        {
+            haptics::trigger("button-pressed");
             self.reply();
         }
+    }
+
+    fn copy_text(&self) {
+        let Ok(message) = self.message().downcast::<model::Message>() else {
+            return;
+        };
+        let text = match message.content().0 {
+            tdlib::enums::MessageContent::MessageText(d) => d.text.text,
+            tdlib::enums::MessageContent::MessagePhoto(d) => d.caption.text,
+            tdlib::enums::MessageContent::MessageVideo(d) => d.caption.text,
+            tdlib::enums::MessageContent::MessageDocument(d) => d.caption.text,
+            tdlib::enums::MessageContent::MessageAnimation(d) => d.caption.text,
+            tdlib::enums::MessageContent::MessageAudio(d) => d.caption.text,
+            tdlib::enums::MessageContent::MessageVoiceNote(d) => d.caption.text,
+            _ => String::new(),
+        };
+        if !text.is_empty() {
+            self.clipboard().set_text(&text);
+            haptics::trigger("button-pressed");
+        if let Some(overlay) = self
+            .root()
+            .and_then(|r| r.upcast::<gtk::Widget>().downcast::<ui::Window>().ok())
+            .and_then(|w| w.content())
+            .and_then(|c| c.downcast::<adw::ToastOverlay>().ok())
+            {
+                overlay.add_toast(adw::Toast::new(&gettext("Copied to clipboard")));
+            }
+        }
+    }
+
+    fn show_forward_dialog(&self) {
+        let Ok(message) = self.message().downcast::<model::Message>() else {
+            return;
+        };
+        let Some(window) = self.root().and_then(|r| r.downcast::<gtk::Window>().ok()) else {
+            return;
+        };
+        let session = message.chat_().session_();
+        let chat_list = session.main_chat_list();
+
+        let dialog = adw::Dialog::builder()
+            .title(gettext("Forward Message"))
+            .content_width(340)
+            .content_height(460)
+            .build();
+
+        let toolbar_view = adw::ToolbarView::new();
+        toolbar_view.add_top_bar(&adw::HeaderBar::new());
+
+        let scrolled = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .build();
+        let list_box = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .build();
+        list_box.add_css_class("boxed-list");
+        scrolled.set_child(Some(&list_box));
+        toolbar_view.set_content(Some(&scrolled));
+        dialog.set_child(Some(&toolbar_view));
+
+        let from_chat_id = message.chat_().id();
+        let message_id = message.id();
+        let client_id = session.client_().id();
+
+        for i in 0..chat_list.n_items().min(80) {
+            let Some(item) = chat_list.item(i).and_downcast::<model::ChatListItem>() else {
+                continue;
+            };
+            let Some(target_chat) = item.chat() else {
+                continue;
+            };
+            let target_chat_id = target_chat.id();
+            let row = adw::ActionRow::builder()
+                .title(target_chat.title())
+                .activatable(true)
+                .build();
+            row.connect_activated(clone!(
+                #[weak]
+                dialog,
+                move |_| {
+                    haptics::trigger("button-pressed");
+                    utils::spawn(async move {
+                        if let Err(e) = tdlib::functions::forward_messages(
+                            target_chat_id,
+                            None,
+                            from_chat_id,
+                            vec![message_id],
+                            None,
+                            false,
+                            false,
+                            client_id,
+                        )
+                        .await
+                        {
+                            log::warn!("Failed to forward message: {:?}", e);
+                        }
+                    });
+                    dialog.close();
+                }
+            ));
+            list_box.append(&row);
+        }
+
+        dialog.present(Some(&window));
     }
 
     fn reply(&self) {
@@ -321,12 +478,31 @@ impl Row {
         self.action_set_enabled("message-row.edit", self.can_edit_message());
 
         if let Some(message) = self.message().downcast_ref::<model::Message>() {
+            let has_text = matches!(
+                message.content().0,
+                tdlib::enums::MessageContent::MessageText(ref d) if !d.text.text.is_empty()
+            ) || matches!(
+                message.content().0,
+                tdlib::enums::MessageContent::MessagePhoto(ref d) if !d.caption.text.is_empty()
+            ) || matches!(
+                message.content().0,
+                tdlib::enums::MessageContent::MessageVideo(ref d) if !d.caption.text.is_empty()
+            ) || matches!(
+                message.content().0,
+                tdlib::enums::MessageContent::MessageDocument(ref d) if !d.caption.text.is_empty()
+            );
+            self.action_set_enabled("message-row.copy", has_text);
+            self.action_set_enabled("message-row.forward", true);
+            self.action_set_enabled("message-row.react", true);
             self.action_set_enabled("message-row.delete", message.can_be_deleted_only_for_self());
             self.action_set_enabled(
                 "message-row.revoke-delete",
                 message.can_be_deleted_for_all_users(),
             );
         } else {
+            self.action_set_enabled("message-row.copy", false);
+            self.action_set_enabled("message-row.forward", false);
+            self.action_set_enabled("message-row.react", false);
             self.action_set_enabled("message-row.delete", false);
             self.action_set_enabled("message-row.revoke-delete", false);
         }
@@ -343,10 +519,17 @@ impl Row {
             };
 
             match message_.content().0 {
-                // FIXME: Re-enable MessageVideo when
-                // https://github.com/paper-plane-developers/paper-plane/issues/410 is fixed
-                MessageAnimation(_) /*| MessageContent::MessageVideo(_)*/ => {
-                    self.update_specific_content::<_, ui::MessageVideo>(message_);
+                MessageAnimation(_) => {
+                    self.update_specific_content::<_, ui::MessageAnimation>(message_);
+                }
+                MessageAudio(_) | MessageVoiceNote(_) => {
+                    self.update_specific_content::<_, ui::MessageAudio>(message_);
+                }
+                MessageVideoNote(_) => {
+                    self.update_specific_content::<_, ui::MessageVideoNote>(message_);
+                }
+                MessagePoll(_) => {
+                    self.update_specific_content::<_, ui::MessagePoll>(message_);
                 }
                 MessageAnimatedEmoji(data)
                     if data.animated_emoji.sticker.clone().map(
@@ -430,7 +613,7 @@ fn can_send_messages_in_chat(chat: &model::Chat) -> bool {
         .map(|s| match s.0 {
             Creator(_) => true,
             Administrator(_) => true,
-            Member => chat.permissions().0.can_send_basic_messages,
+            Member(_) => chat.permissions().0.can_send_basic_messages,
             Restricted(data) => {
                 chat.permissions().0.can_send_basic_messages
                     && data.permissions.can_send_basic_messages

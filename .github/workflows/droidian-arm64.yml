@@ -1,0 +1,90 @@
+name: Droidian ARM64 (.deb)
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Tag or branch to build'
+        type: string
+        required: true
+        default: 'main'
+      version:
+        description: 'Debian package version'
+        type: string
+        required: true
+        default: '0.2.0-neo1'
+
+jobs:
+  build-droidian-arm64:
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write
+
+    steps:
+      - name: Resolve build metadata
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            REF="${{ github.event.inputs.ref }}"
+            VERSION="${{ github.event.inputs.version }}"
+          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            REF="${GITHUB_REF#refs/tags/}"
+            VERSION="${REF#v}-neo1"
+          else
+            REF="main"
+            VERSION="0.2.0-neo1"
+          fi
+          echo "BUILD_REF=$REF" >> "$GITHUB_ENV"
+          echo "DEB_VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BUILD_REF }}
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cargo-home/registry
+            .cargo-home/git
+            .target-cache
+          key: ppn-arm64-cargo-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
+          restore-keys: |
+            ppn-arm64-cargo-
+
+      - name: Build Paper Plane Neo .deb in Debian Trixie ARM64 container
+        env:
+          TG_API_ID: ${{ secrets.API_ID || '611335' }}
+          TG_API_HASH: ${{ secrets.API_HASH || 'd524b414d21f4d37f08684c1df41ac9c' }}
+        run: |
+          mkdir -p "$PWD/.cargo-home" "$PWD/.target-cache"
+          chmod +x packaging/droidian/ci-build-arm64.sh packaging/droidian/build-droidian-deb.sh packaging/droidian/paper-plane-neo-droidian
+          docker run --rm \
+            -v "$PWD:/work" \
+            -v "$PWD/.cargo-home:/cargo-home" \
+            -v "$PWD/.target-cache:/target-cache" \
+            -e TG_API_ID \
+            -e TG_API_HASH \
+            -e DEB_VERSION \
+            -w /work \
+            debian:trixie \
+            bash /work/packaging/droidian/ci-build-arm64.sh
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: paper-plane-neo-droidian-arm64-${{ env.DEB_VERSION }}
+          path: out/deb/*.deb
+
+      - name: Attach .deb to Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Paper Plane Neo ${{ env.BUILD_REF }}
+          tag_name: ${{ env.BUILD_REF }}
+          files: out/deb/*.deb

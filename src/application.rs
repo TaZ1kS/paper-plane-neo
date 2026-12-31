@@ -50,7 +50,7 @@ mod imp {
         fn startup(&self) {
             log::debug!("GtkApplication<Application>::startup");
 
-            log::info!("Paper Plane ({})", config::APP_ID);
+            log::info!("Paper Plane Neo ({})", config::APP_ID);
             log::info!("Version: {} ({})", config::VERSION, config::PROFILE);
             log::info!("Datadir: {}", config::PKGDATADIR);
 
@@ -176,16 +176,17 @@ impl Application {
 
     fn show_about_dialog(&self) {
         let about = adw::AboutDialog::builder()
-            .application_name("Paper Plane")
+            .application_name("Paper Plane Neo")
             .application_icon(config::APP_ID)
             .version(config::VERSION)
-            .website("https://github.com/paper-plane-developers/paper-plane")
-            .issue_url("https://github.com/paper-plane-developers/paper-plane/issues")
-            .support_url("https://t.me/paperplanechat")
-            .developer_name(gettext("Paper Plane developers"))
-            .copyright("© 2021–2023 Marco Melorio")
+            .website("https://github.com/TaZ1kS/paper-plane-neo")
+            .issue_url("https://github.com/TaZ1kS/paper-plane-neo/issues")
+            .support_url("https://github.com/TaZ1kS/paper-plane-neo/issues")
+            .developer_name(gettext("TaZ1kS & Paper Plane contributors"))
+            .copyright("© 2021–2026 Marco Melorio, TaZ1kS")
             .license_type(gtk::License::Gpl30)
             .developers([
+                "TaZ1kS https://github.com/TaZ1kS",
                 "Karol Lademan https://github.com/karl0d",
                 "Marco Melorio (orig. author) https://github.com/melix99",
                 "Marcus Behrendt https://github.com/marhkb",

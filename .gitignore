@@ -1,6 +1,9 @@
 target/
 build/
 _build/
+_build-x86/
+_build-x86-rel/
+out/
 builddir/
 build-aux/app
 build-aux/.flatpak-builder/

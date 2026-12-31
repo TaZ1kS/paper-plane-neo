@@ -127,10 +127,57 @@ impl ui::MessageBaseExt for MessageText {
 }
 
 fn format_message_content_text(content: tdlib::enums::MessageContent) -> String {
+    use tdlib::enums::MessageContent::*;
     match content {
-        tdlib::enums::MessageContent::MessageText(content) => {
-            utils::parse_formatted_text(content.text)
+        MessageText(content) => utils::parse_formatted_text(content.text),
+        MessageContact(c) => format!(
+            "<b>👤 {} {}</b>\n{}",
+            glib::markup_escape_text(&c.contact.first_name),
+            glib::markup_escape_text(&c.contact.last_name),
+            glib::markup_escape_text(&c.contact.phone_number)
+        ),
+        MessageCall(c) => {
+            let icon = if c.is_video { "📹" } else { "📞" };
+            let label = if c.duration > 0 {
+                format!(
+                    "{} {} ({})",
+                    icon,
+                    gettext("Call"),
+                    utils::human_friendly_duration(c.duration)
+                )
+            } else {
+                format!("{} {}", icon, gettext("Missed / canceled call"))
+            };
+            format!("<i>{}</i>", label)
         }
+        MessageDice(d) => format!("<span size='xx-large'>{}</span>  <b>{}</b>", d.emoji, d.value),
+        MessageStory(_) => format!("<i>📖 {}</i>", gettext("Story (open in mobile/official app)")),
+        MessagePaidMedia(p) => format!(
+            "<i>⭐ {} ({} ★)</i>",
+            gettext("Paid media"),
+            p.star_count
+        ),
+        MessageInvoice(inv) => format!(
+            "<b>🧾 {}</b>\n{}",
+            glib::markup_escape_text(&inv.product_info.title),
+            glib::markup_escape_text(&inv.product_info.description.text)
+        ),
+        MessageChecklist(list) => {
+            let mut out = format!("<b>☑ {}</b>", glib::markup_escape_text(&list.list.title.text));
+            for task in list.list.tasks.iter().take(12) {
+                let mark = if task.completion_date > 0 { "✓" } else { "○" };
+                out.push_str(&format!(
+                    "\n{} {}",
+                    mark,
+                    glib::markup_escape_text(&task.text.text)
+                ));
+            }
+            out
+        }
+        MessageGiveaway(_) | MessageGiveawayWinners(_) => {
+            format!("<i>🎁 {}</i>", gettext("Telegram Giveaway"))
+        }
+        MessageGame(g) => format!("<b>🎮 {}</b>", glib::markup_escape_text(&g.game.title)),
         _ => format!("<i>{}</i>", gettext("This message is unsupported")),
     }
 }

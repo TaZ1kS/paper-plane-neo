@@ -1,6 +1,5 @@
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::cmp::Ordering;
 use std::collections::VecDeque;
 use std::sync::OnceLock;
 
@@ -28,6 +27,7 @@ mod imp {
     pub(crate) struct ChatHistoryModel {
         pub(super) chat: glib::WeakRef<model::Chat>,
         pub(super) is_loading: Cell<bool>,
+        /// Chronological order: oldest item at index 0, newest item at index `len - 1`.
         pub(super) list: RefCell<VecDeque<model::ChatHistoryItem>>,
     }
 
@@ -92,7 +92,7 @@ impl ChatHistoryModel {
             #[weak]
             obj,
             move |_, message| {
-                obj.push_front(message);
+                obj.push_back(message);
             }
         ));
         chat.connect_deleted_message(clone!(
@@ -120,7 +120,6 @@ impl ChatHistoryModel {
             .list
             .borrow()
             .iter()
-            .rev()
             .find_map(|item| item.message())
             .map(|m| m.id())
             .unwrap_or_default();
@@ -137,171 +136,155 @@ impl ChatHistoryModel {
             return Ok(false);
         }
 
-        self.append(messages);
+        self.prepend(messages);
         Ok(true)
     }
 
-    fn items_changed(&self, position: u32, removed: u32, added: u32) {
+    /// Appends a single new message at the bottom (end) of the chronological list.
+    fn push_back(&self, message: model::Message) {
         let imp = self.imp();
-
-        // Insert day dividers where needed
-        let added = {
-            let position = position as usize;
-            let added = added as usize;
-
+        let (pos, added) = {
             let mut list = imp.list.borrow_mut();
-            let mut previous_timestamp = if position + 1 < list.len() {
-                list.get(position + 1)
-                    .and_then(|item| item.message_timestamp())
-            } else {
-                None
-            };
-            let mut dividers: Vec<(usize, model::ChatHistoryItem)> = vec![];
 
-            for (index, current) in list.range(position..position + added).enumerate().rev() {
-                if let Some(current_timestamp) = current.message_timestamp() {
-                    if Some(current_timestamp.ymd()) != previous_timestamp.as_ref().map(|t| t.ymd())
-                    {
-                        let divider_pos = position + index + 1;
-                        dividers.push((
-                            divider_pos,
-                            model::ChatHistoryItem::for_day_divider(current_timestamp.clone()),
-                        ));
-                        previous_timestamp = Some(current_timestamp);
-                    }
+            // Skip duplicates (e.g. optimistic/re-emitted updates).
+            if list
+                .iter()
+                .rev()
+                .take(20)
+                .any(|item| item.message().is_some_and(|m| m.id() == message.id()))
+            {
+                return;
+            }
+
+            let pos = list.len() as u32;
+            let new_item = model::ChatHistoryItem::for_message(message);
+            let new_ymd = new_item.message_timestamp().map(|t| t.ymd());
+            let prev_ymd = list
+                .iter()
+                .rev()
+                .find_map(|item| item.message_timestamp().map(|t| t.ymd()));
+
+            let mut added = 0u32;
+            if new_ymd.is_some() && new_ymd != prev_ymd {
+                if let Some(ts) = new_item.message_timestamp() {
+                    list.push_back(model::ChatHistoryItem::for_day_divider(ts));
+                    added += 1;
                 }
             }
 
-            let dividers_len = dividers.len();
-            for (position, item) in dividers {
-                list.insert(position, item);
-            }
-
-            (added + dividers_len) as u32
-        };
-
-        // Check and remove no more needed day divider after removing messages
-        let removed = {
-            let mut removed = removed as usize;
-
-            if removed > 0 {
-                let mut list = imp.list.borrow_mut();
-                let position = position as usize;
-                let item_before_removed = list.get(position);
-
-                if let Some(model::ChatHistoryItemType::DayDivider(_)) =
-                    item_before_removed.map(|i| i.type_())
-                {
-                    let item_after_removed = if position > 0 {
-                        list.get(position - 1)
-                    } else {
-                        None
-                    };
-
-                    match item_after_removed.map(|item| item.type_()) {
-                        None | Some(model::ChatHistoryItemType::DayDivider(_)) => {
-                            list.remove(position + removed);
-
-                            removed += 1;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-
-            removed as u32
-        };
-
-        // Check and remove no more needed day divider after adding messages
-        let (position, removed) = {
-            let mut removed = removed;
-            let mut position = position as usize;
-
-            if added > 0 && position > 0 {
-                let mut list = imp.list.borrow_mut();
-                let last_added_timestamp = list.get(position).unwrap().message_timestamp().unwrap();
-                let next_item = list.get(position - 1);
-
-                if let Some(model::ChatHistoryItemType::DayDivider(date)) =
-                    next_item.map(|item| item.type_())
-                {
-                    if date.ymd() == last_added_timestamp.ymd() {
-                        list.remove(position - 1);
-
-                        removed += 1;
-                        position -= 1;
-                    }
-                }
-            }
-
-            (position as u32, removed)
+            list.push_back(new_item);
+            added += 1;
+            (pos, added)
         };
 
         self.upcast_ref::<gio::ListModel>()
-            .items_changed(position, removed, added);
+            .items_changed(pos, 0, added);
     }
 
-    fn push_front(&self, message: model::Message) {
-        self.imp()
-            .list
-            .borrow_mut()
-            .push_front(model::ChatHistoryItem::for_message(message));
-
-        self.items_changed(0, 0, 1);
-    }
-
-    fn append(&self, messages: Vec<model::Message>) {
+    /// Prepends a batch of older messages (TDLib returns newest-first) at the front.
+    fn prepend(&self, mut messages: Vec<model::Message>) {
         let imp = self.imp();
-        let added = messages.len();
+        // Convert newest-first -> oldest-first (chronological).
+        messages.reverse();
 
-        imp.list.borrow_mut().reserve(added);
+        let (removed, added) = {
+            let mut list = imp.list.borrow_mut();
 
-        for message in messages {
-            imp.list
-                .borrow_mut()
-                .push_back(model::ChatHistoryItem::for_message(message));
-        }
+            let mut existing_ids = std::collections::HashSet::with_capacity(list.len().min(200));
+            for item in list.iter().take(200) {
+                if let Some(msg) = item.message() {
+                    existing_ids.insert(msg.id());
+                }
+            }
+            messages.retain(|m| !existing_ids.contains(&m.id()));
+            if messages.is_empty() {
+                return;
+            }
 
-        let index = imp.list.borrow().len() - added;
-        self.items_changed(index as u32, 0, added as u32);
+            let mut removed = 0u32;
+            // If the current first item is a day divider matching the newest prepended message,
+            // drop it so the divider moves to the start of that day.
+            if let Some(last_new) = messages.last() {
+                if let Some(last_new_ts) = glib::DateTime::from_unix_utc(last_new.date() as i64)
+                    .ok()
+                    .and_then(|dt| dt.to_local().ok())
+                {
+                    if let Some(model::ChatHistoryItemType::DayDivider(first_date)) =
+                        list.front().map(|i| i.type_())
+                    {
+                        if first_date.ymd() == last_new_ts.ymd() {
+                            list.pop_front();
+                            removed = 1;
+                        }
+                    }
+                }
+            }
+
+            let mut prefix: Vec<model::ChatHistoryItem> = Vec::with_capacity(messages.len() + 4);
+            let mut prev_ymd: Option<(i32, i32, i32)> = None;
+            for message in messages {
+                let item = model::ChatHistoryItem::for_message(message);
+                if let Some(ts) = item.message_timestamp() {
+                    let ymd = ts.ymd();
+                    if prev_ymd != Some(ymd) {
+                        prefix.push(model::ChatHistoryItem::for_day_divider(ts));
+                        prev_ymd = Some(ymd);
+                    }
+                }
+                prefix.push(item);
+            }
+
+            let added = prefix.len() as u32;
+            for item in prefix.into_iter().rev() {
+                list.push_front(item);
+            }
+            (removed, added)
+        };
+
+        self.upcast_ref::<gio::ListModel>()
+            .items_changed(0, removed, added);
     }
 
     fn remove(&self, message: model::Message) {
         let imp = self.imp();
+        let target_id = message.id();
 
-        // Put this in a block, so that we only need to borrow the list once and the runtime
-        // borrow checker does not panic in Self::items_changed when it borrows the list again.
-        let index = {
+        let change = {
             let mut list = imp.list.borrow_mut();
 
-            // The elements in this list are ordered. While the day dividers are ordered
-            // only by their date time, the messages are additionally sorted by their id. We
-            // can exploit this by applying a binary search.
-            let index = list
-                .binary_search_by(|m| match m.type_() {
-                    model::ChatHistoryItemType::Message(other_message) => {
-                        message.id().cmp(&other_message.id())
-                    }
-                    model::ChatHistoryItemType::DayDivider(date_time) => {
-                        let ordering = glib::DateTime::from_unix_utc(message.date() as i64)
-                            .unwrap()
-                            .cmp(date_time);
-                        if let Ordering::Equal = ordering {
-                            // We found the day divider of the message. Therefore, the message
-                            // must be among the following elements.
-                            Ordering::Greater
-                        } else {
-                            ordering
-                        }
-                    }
-                })
-                .unwrap();
+            let Some(index) = list
+                .iter()
+                .rposition(|item| item.message().is_some_and(|m| m.id() == target_id))
+            else {
+                return;
+            };
 
             list.remove(index);
-            index as u32
+            let mut pos = index;
+            let mut removed = 1u32;
+
+            // If a day divider now precedes another divider or the end of the list, drop it.
+            if pos > 0 {
+                if let Some(model::ChatHistoryItemType::DayDivider(_)) =
+                    list.get(pos - 1).map(|i| i.type_())
+                {
+                    let is_orphaned = match list.get(pos).map(|i| i.type_()) {
+                        None | Some(model::ChatHistoryItemType::DayDivider(_)) => true,
+                        _ => false,
+                    };
+                    if is_orphaned {
+                        list.remove(pos - 1);
+                        pos -= 1;
+                        removed += 1;
+                    }
+                }
+            }
+
+            (pos as u32, removed)
         };
 
-        self.items_changed(index, 1, 0);
+        self.upcast_ref::<gio::ListModel>()
+            .items_changed(change.0, change.1, 0);
     }
 
     pub(crate) fn chat(&self) -> model::Chat {

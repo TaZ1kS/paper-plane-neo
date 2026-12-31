@@ -4,23 +4,19 @@
   <id>@app-id@</id>
   <metadata_license>CC0</metadata_license>
   <project_license>GPL-3.0+</project_license>
-  <name>Paper Plane</name>
-  <summary>Chat over Telegram on a modern and elegant client</summary>
+  <name>Paper Plane Neo</name>
+  <summary>Modern mobile- and touchscreen-first Telegram client</summary>
   <description>
     <p>
-      Paper Plane is an alternative Telegram client.
-      It uses libadwaita for its user interface and strives to meet the design principles of the GNOME desktop.
-    </p>
-    <p>
-      Paper Plane is still under development and not yet feature-complete.
-      However, the following things are already working:
+      Paper Plane Neo is a modern, mobile- and touchscreen-first Telegram client
+      built on GTK4, libadwaita, and TDLib 1.8.61 for Linux phones (Droidian, Phosh) and desktops.
     </p>
     <ul>
-      <li>The use of multiple accounts at the same time.</li>
-      <li>Viewing text messages, images, stickers and files.</li>
-      <li>Sending text messages and images.</li>
-      <li>Replying to messages.</li>
-      <li>Searching for groups and persons.</li>
+      <li>Full multi-account support on TDLib 1.8.61.</li>
+      <li>Touchscreen gestures: swipe-to-reply, long-press menu, double-tap reaction, edge swipe-back.</li>
+      <li>Message reactions, voice notes, audio, GIFs, round video notes, polls, copy/forward, and save/open files.</li>
+      <li>In-chat message search and pinned message banner.</li>
+      <li>Optional feedbackd haptic feedback on Phosh/Droidian.</li>
     </ul>
   </description>
   <screenshots>
@@ -35,14 +31,24 @@
     <control>touch</control>
   </recommends>
   <requires>
-    <display_length compare="ge">360</display_length>
+    <display_length compare="ge">300</display_length>
   </requires>
-  <url type="homepage">https://github.com/paper-plane-developers/paper-plane</url>
-  <url type="bugtracker">https://github.com/paper-plane-developers/paper-plane/issues</url>
-  <url type="vcs-browser">https://github.com/paper-plane-developers/paper-plane</url>
-  <url type="translate">https://hosted.weblate.org/engage/paper-plane</url>
+  <url type="homepage">https://github.com/TaZ1kS/paper-plane-neo</url>
+  <url type="bugtracker">https://github.com/TaZ1kS/paper-plane-neo/issues</url>
+  <url type="vcs-browser">https://github.com/TaZ1kS/paper-plane-neo</url>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.2.0" date="2026-12-31">
+      <description translatable="no">
+        <p>First Paper Plane Neo release:</p>
+        <ul>
+          <li>Upgraded to TDLib 1.8.61, GTK4 4.14+, libadwaita 1.6+, and stock GTK4 without custom reversed-list patches.</li>
+          <li>Optimized for phones and touchscreens (swipe-to-reply, long-press menu, double-tap reaction, haptics, 44px touch targets).</li>
+          <li>Added reactions, voice/audio playback, GIFs, round video notes, polls, copy/forward, file open/save-as, search, and pinned message banner.</li>
+          <li>Fast x86_64 builds with clang+lld and native Droidian ARM64 .deb packaging.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.0~beta.5" date="2023-11-03">
       <description translatable="no">
         <p>This is the fifth beta release of Paper Plane 0.1.0 with new features and bug fixes:</p>
@@ -119,8 +125,8 @@
      <kudo>ModernToolkit</kudo>
      <kudo>HiDpiIcon</kudo>
   </kudos>
-  <developer_name translatable="no">Marco Melorio</developer_name>
-  <update_contact>marco.melorio@protonmail.com</update_contact>
+  <developer_name translatable="no">TaZ1kS &amp; Paper Plane contributors</developer_name>
+  <update_contact>vejmat30@gmail.com</update_contact>
   <translation type="gettext">@gettext-package@</translation>
   <launchable type="desktop-id">@app-id@.desktop</launchable>
 </component>

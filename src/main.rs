@@ -8,6 +8,7 @@ mod ui;
 #[allow(clippy::all)]
 mod config;
 mod expressions;
+mod haptics;
 mod i18n;
 mod model;
 mod strings;
@@ -38,7 +39,7 @@ fn main() -> glib::ExitCode {
     app.connect_handle_local_options(|_, dict| {
         if dict.contains("version") {
             // Print version ...
-            println!("paper-plane {}", config::VERSION);
+            println!("paper-plane-neo {}", config::VERSION);
             // ... and exit application.
             1
         } else {
@@ -52,7 +53,7 @@ fn main() -> glib::ExitCode {
             gettextrs::textdomain(config::GETTEXT_PACKAGE)
                 .expect("Unable to switch to the text domain");
 
-            glib::set_application_name("Paper Plane");
+            glib::set_application_name("Paper Plane Neo");
 
             gio::resources_register(
                 &gio::Resource::load(config::RESOURCES_FILE)
@@ -78,8 +79,18 @@ fn main() -> glib::ExitCode {
                 application_opts.test_dc = true;
             }
 
-            let client_id = dict.lookup("client-id").unwrap();
-            let client_secret = dict.lookup("client-secret").unwrap();
+            let client_id = dict
+                .lookup::<i32>("client-id")
+                .unwrap()
+                .or_else(|| {
+                    std::env::var("PAPER_PLANE_NEO_API_ID")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                });
+            let client_secret = dict
+                .lookup::<String>("client-secret")
+                .unwrap()
+                .or_else(|| std::env::var("PAPER_PLANE_NEO_API_HASH").ok());
 
             match (client_id, client_secret) {
                 (Some(client_id), Some(client_secret)) => {
@@ -101,7 +112,7 @@ fn main() -> glib::ExitCode {
 
     // Create temp directory.
     // This value must live during the entire execution of the app.
-    let temp_dir = TempDir::with_prefix("paper-plane");
+    let temp_dir = TempDir::with_prefix("paper-plane-neo");
     match &temp_dir {
         Ok(temp_dir) => {
             TEMP_DIR.set(temp_dir.path().to_path_buf()).unwrap();
@@ -125,7 +136,8 @@ pub(crate) struct ApplicationOptions {
 impl Default for ApplicationOptions {
     fn default() -> Self {
         Self {
-            data_dir: PathBuf::from(glib::user_data_dir().to_str().unwrap()).join("paper-plane"),
+            data_dir: PathBuf::from(glib::user_data_dir().to_str().unwrap())
+                .join("paper-plane-neo"),
             test_dc: Default::default(),
             client_id: config::TG_API_ID,
             client_secret: Cow::Borrowed(config::TG_API_HASH),
