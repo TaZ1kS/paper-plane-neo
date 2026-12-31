@@ -79,6 +79,8 @@ mod imp {
         #[property(get, set, construct_only)]
         pub(super) media_album_id: OnceCell<i64>,
         #[property(get)]
+        pub(super) forum_topic_id: Cell<i32>,
+        #[property(get)]
         pub(super) is_pinned: Cell<bool>,
         #[property(get)]
         pub(super) reply_markup: RefCell<Option<model::BoxedReplyMarkup>>,
@@ -156,6 +158,11 @@ impl Message {
             .replace(model::BoxedMessageContent(td_message.content));
         imp.is_edited.set(td_message.edit_date > 0);
         imp.is_pinned.set(td_message.is_pinned);
+        let forum_topic_id = match td_message.topic_id {
+            Some(tdlib::enums::MessageTopic::Forum(f)) => f.forum_topic_id,
+            _ => 0,
+        };
+        imp.forum_topic_id.set(forum_topic_id);
         imp.reply_markup
             .replace(td_message.reply_markup.map(model::BoxedReplyMarkup));
 

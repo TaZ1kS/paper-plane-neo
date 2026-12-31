@@ -47,6 +47,7 @@ mod imp {
     #[template(resource = "/app/drey/paper-plane/ui/session/content/chat_action_bar.ui")]
     pub(crate) struct ChatActionBar {
         pub(super) chat: glib::WeakRef<model::Chat>,
+        pub(super) forum_topic_id: Cell<i32>,
         pub(super) chat_action_in_cooldown: Cell<bool>,
         pub(super) is_switching_chat: Cell<bool>,
         pub(super) state: Cell<ChatActionBarState>,
@@ -572,8 +573,9 @@ impl ChatActionBar {
         };
         haptics::trigger("button-pressed");
         let reply_to = self.imp().state.get().replying();
+        let topic_id = self.imp().forum_topic_id.get();
         let obj = self.clone();
-        ui::StickerPicker::present(&parent, &chat, reply_to, move || {
+        ui::StickerPicker::present(&parent, &chat, reply_to, topic_id, move || {
             if matches!(obj.imp().state.get(), ChatActionBarState::Replying(_)) {
                 obj.set_state(ChatActionBarState::Composing);
             }
@@ -753,8 +755,15 @@ impl ChatActionBar {
             },
         );
         haptics::trigger("button-pressed");
-        if let Err(e) =
-            tdlib::functions::send_message(chat_id, None, reply_to, None, content, client_id).await
+        if let Err(e) = tdlib::functions::send_message(
+            chat_id,
+            self.message_topic(),
+            reply_to,
+            None,
+            content,
+            client_id,
+        )
+        .await
         {
             log::warn!("Failed to send voice note: {e:?}");
             utils::show_toast(self, e.message);
@@ -879,6 +888,7 @@ impl ChatActionBar {
                     &chat,
                     paths,
                     self.imp().state.get().replying(),
+                    self.imp().forum_topic_id.get(),
                 );
                 win.connect_sent(clone!(
                     #[weak(rename_to = obj)]
@@ -967,7 +977,12 @@ impl ChatActionBar {
                 // Send the message
                 haptics::trigger("button-pressed");
                 let result = tdlib::functions::send_message(
-                    chat_id, None, reply_to, options, message, client_id,
+                    chat_id,
+                    self.message_topic(),
+                    reply_to,
+                    options,
+                    message,
+                    client_id,
                 )
                 .await;
                 match result {
@@ -1199,6 +1214,7 @@ impl ChatActionBar {
                 );
                 btn.set_sensitive(false);
                 let btn_weak = btn.downgrade();
+                let topic = bar.message_topic();
                 utils::spawn(clone!(
                     #[weak]
                     bar,
@@ -1206,7 +1222,7 @@ impl ChatActionBar {
                     dialog,
                     async move {
                         let res = tdlib::functions::send_message(
-                            chat_id, None, None, None, content, client_id,
+                            chat_id, topic, None, None, content, client_id,
                         )
                         .await;
                         if let Some(b) = btn_weak.upgrade() {
@@ -1295,9 +1311,13 @@ impl ChatActionBar {
                     });
 
             // Save draft message
-            let result =
-                tdlib::functions::set_chat_draft_message(chat_id, None, draft_message, client_id)
-                    .await;
+            let result = tdlib::functions::set_chat_draft_message(
+                chat_id,
+                self.message_topic(),
+                draft_message,
+                client_id,
+            )
+            .await;
             if let Err(e) = result {
                 log::warn!("Error setting a draft message: {:?}", e);
             }
@@ -1345,8 +1365,13 @@ impl ChatActionBar {
             imp.chat_action_in_cooldown.set(true);
 
             // Send typing action
-            let result =
-                tdlib::functions::send_chat_action(chat_id, None, Some(action), client_id).await;
+            let result = tdlib::functions::send_chat_action(
+                chat_id,
+                self.message_topic(),
+                Some(action),
+                client_id,
+            )
+            .await;
             if result.is_ok() {
                 glib::timeout_add_seconds_local_once(
                     5,
@@ -1403,6 +1428,7 @@ impl ChatActionBar {
                 &chat,
                 vec![path],
                 self.imp().state.get().replying(),
+                self.imp().forum_topic_id.get(),
             );
             win.connect_sent(clone!(
                 #[weak(rename_to = obj)]
@@ -1419,6 +1445,19 @@ impl ChatActionBar {
         Ok(())
     }
 
+    pub(crate) fn set_forum_topic_id(&self, topic_id: i32) {
+        self.imp().forum_topic_id.set(topic_id);
+    }
+
+    fn message_topic(&self) -> Option<tdlib::enums::MessageTopic> {
+        let tid = self.imp().forum_topic_id.get();
+        (tid > 0).then(|| {
+            tdlib::enums::MessageTopic::Forum(tdlib::types::MessageTopicForum {
+                forum_topic_id: tid,
+            })
+        })
+    }
+
     pub(crate) fn chat(&self) -> Option<model::Chat> {
         self.imp().chat.upgrade()
     }
@@ -1432,6 +1471,7 @@ impl ChatActionBar {
 
         // Snapshot previous chat's state and text before mutating anything (#611).
         let old_chat = self.chat();
+        let old_topic = self.message_topic();
         let old_state = imp.state.get();
         let old_text = imp.message_entry.formatted_text();
         if let Some(prev_chat) = old_chat {
@@ -1493,7 +1533,7 @@ impl ChatActionBar {
                         };
                         if let Err(e) = tdlib::functions::set_chat_draft_message(
                             prev_chat.id(),
-                            None,
+                            old_topic,
                             draft_message,
                             client_id,
                         )
@@ -1514,6 +1554,7 @@ impl ChatActionBar {
 
         // Set the new chat before loading its draft so reply previews resolve from the new chat.
         imp.is_switching_chat.set(true);
+        imp.forum_topic_id.set(0);
         imp.chat.set(chat);
 
         if let Some(chat) = chat {

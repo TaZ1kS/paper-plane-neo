@@ -28,6 +28,7 @@ mod imp {
         pub(super) chat: glib::WeakRef<model::Chat>,
         pub(super) paths: RefCell<Vec<String>>,
         pub(super) reply_to: OnceCell<i64>,
+        pub(super) forum_topic_id: OnceCell<i32>,
         pub(super) emoji_chooser: RefCell<Option<gtk::EmojiChooser>>,
         #[template_child]
         pub(super) toast_overlay: TemplateChild<adw::ToastOverlay>,
@@ -173,6 +174,7 @@ impl SendMediaWindow {
         chat: &model::Chat,
         paths: Vec<String>,
         reply_to: i64,
+        forum_topic_id: i32,
     ) -> Self {
         let obj: Self = glib::Object::builder()
             .property("transient-for", parent)
@@ -183,6 +185,7 @@ impl SendMediaWindow {
         imp.chat.set(Some(chat));
         imp.paths.replace(paths);
         imp.reply_to.set(reply_to).unwrap();
+        imp.forum_topic_id.set(forum_topic_id).unwrap();
         obj.refresh_preview();
 
         obj
@@ -393,8 +396,14 @@ impl SendMediaWindow {
             } else {
                 None
             };
+            let topic_id = *imp.forum_topic_id.get().unwrap_or(&0);
+            let topic = (topic_id > 0).then(|| {
+                tdlib::enums::MessageTopic::Forum(tdlib::types::MessageTopicForum {
+                    forum_topic_id: topic_id,
+                })
+            });
             if let Err(e) = tdlib::functions::send_message_album(
-                chat_id, None, reply_to, None, contents, client_id,
+                chat_id, topic, reply_to, None, contents, client_id,
             )
             .await
             {
@@ -488,8 +497,14 @@ impl SendMediaWindow {
                 None
             };
 
+            let topic_id = *imp.forum_topic_id.get().unwrap_or(&0);
+            let topic = (topic_id > 0).then(|| {
+                tdlib::enums::MessageTopic::Forum(tdlib::types::MessageTopicForum {
+                    forum_topic_id: topic_id,
+                })
+            });
             if let Err(e) =
-                tdlib::functions::send_message(chat_id, None, reply_to, None, content, client_id)
+                tdlib::functions::send_message(chat_id, topic, reply_to, None, content, client_id)
                     .await
             {
                 imp.toast_overlay.add_toast(

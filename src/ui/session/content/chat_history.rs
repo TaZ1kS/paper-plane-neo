@@ -46,6 +46,9 @@ mod imp {
         pub(super) pinned_handler: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) selection_mode: Cell<bool>,
         pub(super) selected_message_ids: RefCell<HashSet<i64>>,
+        pub(super) forum_topics: RefCell<Vec<tdlib::types::ForumTopic>>,
+        pub(super) active_forum_topic_id: Cell<i32>,
+        pub(super) active_forum_topic_name: RefCell<Option<String>>,
         pub(super) back_swipe_offset_x: Cell<f32>,
         pub(super) back_swipe_threshold_crossed: Cell<bool>,
         pub(super) back_snap_animating: Cell<bool>,
@@ -86,6 +89,20 @@ mod imp {
         pub(super) selection_revealer: TemplateChild<gtk::Revealer>,
         #[template_child]
         pub(super) selection_count_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) topics_bar_revealer: TemplateChild<gtk::Revealer>,
+        #[template_child]
+        pub(super) topics_bar_box: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub(super) forum_content_stack: TemplateChild<gtk::Stack>,
+        #[template_child]
+        pub(super) topics_list_box: TemplateChild<gtk::ListBox>,
+        #[template_child]
+        pub(super) topics_status_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) all_messages_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) new_topic_button: TemplateChild<gtk::Button>,
     }
 
     #[glib::object_subclass]
@@ -99,6 +116,12 @@ mod imp {
 
             klass.install_action("chat-history.view-info", None, move |widget, _, _| {
                 widget.open_info_dialog();
+            });
+            klass.install_action("chat-history.show-topics", None, move |widget, _, _| {
+                widget.show_forum_topics_view();
+            });
+            klass.install_action("chat-history.create-topic", None, move |widget, _, _| {
+                widget.show_create_topic_dialog();
             });
             klass.install_action("chat-history.scroll-down", None, move |widget, _, _| {
                 haptics::trigger("button-pressed");
@@ -220,6 +243,15 @@ mod imp {
             obj.setup_expressions();
             obj.create_subtitle_signal_groups();
 
+            self.all_messages_button.connect_clicked(clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    haptics::trigger("button-pressed");
+                    obj.open_forum_topic(0, None);
+                }
+            ));
+
             // Swipe right in chat history to return to the chat list on mobile.
             let back_drag = gtk::GestureDrag::builder()
                 .touch_only(true)
@@ -289,7 +321,14 @@ mod imp {
                         imp.back_swipe_offset_x.set(0.0);
                         imp.back_swipe_threshold_crossed.set(false);
                         obj.queue_draw();
-                        let _ = obj.activate_action("session.go-back", None);
+                        if obj.chat().is_some_and(|c| c.is_forum())
+                            && imp.forum_content_stack.visible_child_name().as_deref()
+                                == Some("messages")
+                        {
+                            obj.show_forum_topics_view();
+                        } else {
+                            let _ = obj.activate_action("session.go-back", None);
+                        }
                     } else {
                         obj.animate_back_swipe_snap_back();
                     }
@@ -616,6 +655,11 @@ impl ChatHistory {
             imp.window_title.set_subtitle("");
             return;
         };
+
+        if let Some(topic_name) = imp.active_forum_topic_name.borrow().as_ref() {
+            imp.window_title.set_subtitle(&format!("# {topic_name}"));
+            return;
+        }
 
         if let Some(action) = chat.actions().last() {
             imp.window_title.set_subtitle(&strings::chat_action(&action));
@@ -1365,11 +1409,21 @@ impl ChatHistory {
 
         self.exit_selection_mode();
 
+        // Reset forum topic state on chat switch.
+        imp.active_forum_topic_id.set(0);
+        imp.active_forum_topic_name.replace(None);
+        imp.forum_topics.borrow_mut().clear();
+        imp.chat_action_bar.set_forum_topic_id(0);
+
         // Never leak viewed message IDs from the previous chat into the next one.
         imp.viewed_message_ids.borrow_mut().clear();
         imp.viewed_message_ids_changed.set(false);
 
         if let Some(chat) = chat {
+            let is_forum = chat.is_forum();
+            self.action_set_enabled("chat-history.show-topics", is_forum);
+            self.action_set_enabled("chat-history.create-topic", is_forum);
+
             self.action_set_enabled(
                 "chat-history.leave-chat",
                 match chat.chat_type() {
@@ -1383,115 +1437,6 @@ impl ChatHistory {
                 },
             );
 
-            let model = model::ChatHistoryModel::new(chat);
-
-            // Request sponsored message, if needed
-            let list_view_model: gio::ListModel = if matches!(chat.chat_type(), model::ChatType::Supergroup(supergroup) if supergroup.is_channel())
-            {
-                let list = gio::ListStore::new::<gio::ListModel>();
-
-                // We need to create a list here so that we can append the sponsored message
-                // to the chat history in the GtkListView using a GtkFlattenListModel
-                // Chronological order: sponsored message appears at the bottom after history.
-                let sponsored_message_list = gio::ListStore::new::<model::SponsoredMessage>();
-                list.append(&model);
-                list.append(&sponsored_message_list);
-                self.request_sponsored_message(chat, &sponsored_message_list);
-
-                gtk::FlattenListModel::new(Some(list)).upcast()
-            } else {
-                model.clone().upcast()
-            };
-
-            utils::spawn(clone!(
-                #[weak(rename_to = obj)]
-                self,
-                #[weak]
-                model,
-                async move {
-                    let imp = obj.imp();
-
-                    imp.is_loading_messages.set(true);
-
-                    let scrollbar = imp.scrolled_window.vscrollbar();
-                    scrollbar.set_visible(false);
-                    imp.has_more_history.set(true);
-
-                    // TDLib often returns only 1 locally cached last_message on the first call,
-                    // so keep fetching until we have a full screen of messages or hit the start.
-                    for _ in 0..8 {
-                        match model.load_older_messages(30).await {
-                            Ok(true) => {
-                                if model.n_items() >= 35 {
-                                    break;
-                                }
-                            }
-                            Ok(false) => {
-                                obj.imp().has_more_history.set(false);
-                                break;
-                            }
-                            Err(e) => {
-                                log::warn!("Couldn't load initial history messages: {}", e);
-                                break;
-                            }
-                        }
-                    }
-
-                    obj.set_sticky(true);
-                    obj.scroll_down();
-                    // Re-anchor once GTK lays out the newly bound rows.
-                    glib::idle_add_local_once(clone!(
-                        #[weak]
-                        obj,
-                        move || {
-                            if obj.sticky() {
-                                obj.scroll_down();
-                            }
-                        }
-                    ));
-                    glib::timeout_add_local_once(
-                        std::time::Duration::from_millis(120),
-                        clone!(
-                            #[weak]
-                            obj,
-                            move || {
-                                if obj.sticky() {
-                                    obj.scroll_down();
-                                }
-                            }
-                        ),
-                    );
-
-                    scrollbar.set_visible(true);
-
-                    obj.imp().is_loading_messages.set(false);
-
-                    if let Some(chat) = obj.chat() {
-                        if chat.unread_count() > 0 || chat.is_marked_as_unread() {
-                            if let Some(last_msg) = chat.last_message() {
-                                obj.add_to_viewed_message_ids(last_msg.id());
-                            }
-                            if chat.is_marked_as_unread() {
-                                let chat_id = chat.id();
-                                let client_id = chat.session_().client_().id();
-                                utils::spawn(async move {
-                                    if let Err(e) =
-                                        tdlib::functions::toggle_chat_is_marked_as_unread(
-                                            chat_id, false, client_id,
-                                        )
-                                        .await
-                                    {
-                                        log::warn!("Failed to clear marked-as-unread: {:?}", e);
-                                    }
-                                });
-                            }
-                        }
-                    }
-
-                    obj.view_messages();
-                }
-            ));
-
             let handler = chat.connect_new_message(clone!(
                 #[weak(rename_to = obj)]
                 self,
@@ -1500,7 +1445,10 @@ impl ChatHistory {
                         obj.imp().background.animate();
                     }
                     if obj.is_mapped() && obj.parent_window().is_none_or(|w| w.is_active()) {
-                        obj.add_to_viewed_message_ids(msg.id());
+                        let active_tid = obj.imp().active_forum_topic_id.get();
+                        if active_tid == 0 || msg.forum_topic_id() == active_tid {
+                            obj.add_to_viewed_message_ids(msg.id());
+                        }
                     }
                 }
             ));
@@ -1515,15 +1463,26 @@ impl ChatHistory {
             ));
             imp.pinned_handler.replace(Some(pinned_handler));
 
-            let selection = gtk::NoSelection::new(Some(list_view_model));
-            imp.list_view.set_model(Some(&selection));
-
-            imp.model.replace(Some(model));
-
             perform_chat_action(chat, tdlib::functions::open_chat);
             self.fetch_pinned_message(chat);
             imp.search_bar.set_search_mode(false);
             imp.search_results_revealer.set_reveal_child(false);
+
+            if is_forum {
+                imp.topics_bar_revealer.set_reveal_child(false);
+                imp.chat_action_bar.set_visible(false);
+                imp.forum_content_stack.set_visible_child_name("topics");
+                self.load_forum_topics(chat);
+            } else {
+                imp.topics_bar_revealer.set_reveal_child(false);
+                imp.chat_action_bar.set_visible(true);
+                imp.forum_content_stack.set_visible_child_name("messages");
+                self.load_history_model(chat, 0);
+            }
+        } else {
+            self.action_set_enabled("chat-history.show-topics", false);
+            self.action_set_enabled("chat-history.create-topic", false);
+            imp.topics_bar_revealer.set_reveal_child(false);
         }
 
         imp.chat.set(chat);
@@ -1546,6 +1505,475 @@ impl ChatHistory {
         self.update_header_subtitle();
 
         self.notify("chat");
+    }
+
+    fn load_history_model(&self, chat: &model::Chat, forum_topic_id: i32) {
+        let imp = self.imp();
+        let model = model::ChatHistoryModel::new_for_topic(chat, forum_topic_id);
+
+        // Request sponsored message, if needed (only for channels, not forum topics).
+        let list_view_model: gio::ListModel = if forum_topic_id == 0
+            && matches!(chat.chat_type(), model::ChatType::Supergroup(supergroup) if supergroup.is_channel())
+        {
+            let list = gio::ListStore::new::<gio::ListModel>();
+            let sponsored_message_list = gio::ListStore::new::<model::SponsoredMessage>();
+            list.append(&model);
+            list.append(&sponsored_message_list);
+            self.request_sponsored_message(chat, &sponsored_message_list);
+            gtk::FlattenListModel::new(Some(list)).upcast()
+        } else {
+            model.clone().upcast()
+        };
+
+        let selection = gtk::NoSelection::new(Some(list_view_model));
+        imp.list_view.set_model(Some(&selection));
+        imp.model.replace(Some(model.clone()));
+
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            model,
+            async move {
+                let imp = obj.imp();
+
+                imp.is_loading_messages.set(true);
+
+                let scrollbar = imp.scrolled_window.vscrollbar();
+                scrollbar.set_visible(false);
+                imp.has_more_history.set(true);
+
+                for _ in 0..8 {
+                    match model.load_older_messages(30).await {
+                        Ok(true) => {
+                            if model.n_items() >= 35 {
+                                break;
+                            }
+                        }
+                        Ok(false) => {
+                            obj.imp().has_more_history.set(false);
+                            break;
+                        }
+                        Err(e) => {
+                            log::warn!("Couldn't load initial history messages: {}", e);
+                            break;
+                        }
+                    }
+                }
+
+                obj.set_sticky(true);
+                obj.scroll_down();
+                glib::idle_add_local_once(clone!(
+                    #[weak]
+                    obj,
+                    move || {
+                        if obj.sticky() {
+                            obj.scroll_down();
+                        }
+                    }
+                ));
+                glib::timeout_add_local_once(
+                    std::time::Duration::from_millis(120),
+                    clone!(
+                        #[weak]
+                        obj,
+                        move || {
+                            if obj.sticky() {
+                                obj.scroll_down();
+                            }
+                        }
+                    ),
+                );
+
+                scrollbar.set_visible(true);
+                obj.imp().is_loading_messages.set(false);
+
+                if let Some(chat) = obj.chat() {
+                    if forum_topic_id == 0
+                        && (chat.unread_count() > 0 || chat.is_marked_as_unread())
+                    {
+                        if let Some(last_msg) = chat.last_message() {
+                            obj.add_to_viewed_message_ids(last_msg.id());
+                        }
+                        if chat.is_marked_as_unread() {
+                            let chat_id = chat.id();
+                            let client_id = chat.session_().client_().id();
+                            utils::spawn(async move {
+                                if let Err(e) = tdlib::functions::toggle_chat_is_marked_as_unread(
+                                    chat_id, false, client_id,
+                                )
+                                .await
+                                {
+                                    log::warn!("Failed to clear marked-as-unread: {:?}", e);
+                                }
+                            });
+                        }
+                    }
+                }
+
+                obj.view_messages();
+            }
+        ));
+    }
+
+    fn show_forum_topics_view(&self) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        if !chat.is_forum() {
+            return;
+        }
+        let imp = self.imp();
+        imp.active_forum_topic_name.replace(None);
+        imp.topics_bar_revealer.set_reveal_child(false);
+        imp.chat_action_bar.set_visible(false);
+        imp.forum_content_stack.set_visible_child_name("topics");
+        self.update_header_subtitle();
+        self.load_forum_topics(&chat);
+    }
+
+    fn open_forum_topic(&self, topic_id: i32, topic_name: Option<String>) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let imp = self.imp();
+        imp.active_forum_topic_id.set(topic_id);
+        imp.active_forum_topic_name.replace(topic_name);
+        imp.chat_action_bar.set_forum_topic_id(topic_id);
+        imp.chat_action_bar.set_visible(true);
+        imp.topics_bar_revealer.set_reveal_child(chat.is_forum());
+        imp.forum_content_stack.set_visible_child_name("messages");
+        self.update_header_subtitle();
+        self.rebuild_topics_bar();
+        self.load_history_model(&chat, topic_id);
+    }
+
+    fn load_forum_topics(&self, chat: &model::Chat) {
+        let imp = self.imp();
+        let list = &*imp.topics_list_box;
+        while let Some(child) = list.first_child() {
+            list.remove(&child);
+        }
+        imp.topics_status_label.set_label(&gettext("Loading topics…"));
+        imp.topics_status_label.set_visible(true);
+
+        let chat_id = chat.id();
+        let client_id = chat.session_().client_().id();
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                let res = tdlib::functions::get_forum_topics(
+                    chat_id,
+                    String::new(),
+                    0,
+                    0,
+                    0,
+                    100,
+                    client_id,
+                )
+                .await;
+                if obj.chat().map(|c| c.id()) != Some(chat_id) {
+                    return;
+                }
+                match res {
+                    Ok(tdlib::enums::ForumTopics::ForumTopics(data)) => {
+                        obj.imp().forum_topics.replace(data.topics);
+                        obj.rebuild_topics_list();
+                        obj.rebuild_topics_bar();
+                    }
+                    Err(e) => {
+                        log::warn!("Failed to load forum topics: {e:?}");
+                        obj.imp().topics_status_label.set_label(&e.message);
+                        obj.imp().topics_status_label.set_visible(true);
+                    }
+                }
+            }
+        ));
+    }
+
+    fn rebuild_topics_list(&self) {
+        let imp = self.imp();
+        let list = &*imp.topics_list_box;
+        while let Some(child) = list.first_child() {
+            list.remove(&child);
+        }
+        let topics = imp.forum_topics.borrow().clone();
+        if topics.is_empty() {
+            imp.topics_status_label.set_label(&gettext("No topics yet"));
+            imp.topics_status_label.set_visible(true);
+            return;
+        }
+        imp.topics_status_label.set_visible(false);
+
+        let chat_opt = self.chat();
+        for topic in topics {
+            let tid = topic.info.forum_topic_id;
+            let name = topic.info.name.clone();
+            let color = topic.info.icon.color;
+            let is_closed = topic.info.is_closed;
+            let is_pinned = topic.is_pinned;
+            let unread = topic.unread_count;
+
+            let preview = if let (Some(chat), Some(last_msg)) = (&chat_opt, &topic.last_message) {
+                let m = model::Message::new(chat, last_msg.clone());
+                strings::message_content(&m).replace('\n', " ")
+            } else {
+                String::new()
+            };
+
+            let row_title = if is_pinned {
+                format!("📌 {name}")
+            } else if is_closed {
+                format!("🔒 {name}")
+            } else {
+                name.clone()
+            };
+
+            let row = adw::ActionRow::builder()
+                .title(row_title)
+                .subtitle(preview)
+                .activatable(true)
+                .build();
+            row.set_title_lines(1);
+            row.set_subtitle_lines(1);
+
+            let badge = gtk::Label::builder()
+                .label(if topic.info.is_general { "#" } else { "●" })
+                .width_request(36)
+                .height_request(36)
+                .valign(gtk::Align::Center)
+                .build();
+            badge.add_css_class("forum-topic-icon");
+            let r = ((color >> 16) & 0xFF) as u8;
+            let g = ((color >> 8) & 0xFF) as u8;
+            let b = (color & 0xFF) as u8;
+            let provider = gtk::CssProvider::new();
+            provider.load_from_string(&format!(
+                "label.forum-topic-icon {{ background-color: rgba({r}, {g}, {b}, 0.24); color: rgb({r}, {g}, {b}); }}"
+            ));
+            badge
+                .style_context()
+                .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+            row.add_prefix(&badge);
+
+            if unread > 0 {
+                let unread_label = gtk::Label::builder()
+                    .label(unread.to_string())
+                    .valign(gtk::Align::Center)
+                    .build();
+                unread_label.add_css_class("unread-count");
+                row.add_suffix(&unread_label);
+            }
+            let arrow = gtk::Image::from_icon_name("go-next-symbolic");
+            arrow.add_css_class("dim-label");
+            row.add_suffix(&arrow);
+
+            row.connect_activated(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_| {
+                    haptics::trigger("button-pressed");
+                    obj.open_forum_topic(tid, Some(name.clone()));
+                }
+            ));
+            list.append(&row);
+        }
+    }
+
+    fn rebuild_topics_bar(&self) {
+        let imp = self.imp();
+        let box_ = &*imp.topics_bar_box;
+        while let Some(child) = box_.first_child() {
+            box_.remove(&child);
+        }
+        let active_tid = imp.active_forum_topic_id.get();
+
+        let topics_btn = gtk::Button::builder()
+            .icon_name("view-list-symbolic")
+            .tooltip_text(gettext("All Topics"))
+            .build();
+        topics_btn.add_css_class("pill");
+        topics_btn.add_css_class("forum-topic-pill");
+        topics_btn.connect_clicked(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| {
+                haptics::trigger("button-pressed");
+                obj.show_forum_topics_view();
+            }
+        ));
+        box_.append(&topics_btn);
+
+        let all_btn = gtk::Button::builder().label(gettext("All")).build();
+        all_btn.add_css_class("pill");
+        all_btn.add_css_class("forum-topic-pill");
+        if active_tid == 0 {
+            all_btn.add_css_class("active");
+        }
+        all_btn.connect_clicked(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| {
+                haptics::trigger("button-pressed");
+                obj.open_forum_topic(0, None);
+            }
+        ));
+        box_.append(&all_btn);
+
+        for topic in imp.forum_topics.borrow().iter() {
+            let tid = topic.info.forum_topic_id;
+            let name = topic.info.name.clone();
+            let label = if topic.unread_count > 0 {
+                format!("# {} ({})", name, topic.unread_count)
+            } else {
+                format!("# {name}")
+            };
+            let btn = gtk::Button::builder().label(label).build();
+            btn.add_css_class("pill");
+            btn.add_css_class("forum-topic-pill");
+            if tid == active_tid {
+                btn.add_css_class("active");
+            }
+            btn.connect_clicked(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_| {
+                    haptics::trigger("button-pressed");
+                    obj.open_forum_topic(tid, Some(name.clone()));
+                }
+            ));
+            box_.append(&btn);
+        }
+    }
+
+    fn show_create_topic_dialog(&self) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let Some(win) = self.parent_window() else {
+            return;
+        };
+        let chat_id = chat.id();
+        let client_id = chat.session_().client_().id();
+
+        let dialog = adw::Dialog::builder()
+            .title(gettext("New Topic"))
+            .content_width(340)
+            .content_height(260)
+            .build();
+        let tv = adw::ToolbarView::new();
+        let header = adw::HeaderBar::new();
+        let create_btn = gtk::Button::builder().label(gettext("Create")).build();
+        create_btn.add_css_class("suggested-action");
+        header.pack_end(&create_btn);
+        tv.add_top_bar(&header);
+
+        let vbox = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
+            .margin_top(16)
+            .margin_bottom(16)
+            .margin_start(16)
+            .margin_end(16)
+            .build();
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .build();
+        list.add_css_class("boxed-list");
+        let name_row = adw::EntryRow::builder()
+            .title(gettext("Topic Name"))
+            .build();
+        list.append(&name_row);
+
+        const COLORS: &[i32] = &[0x6FB9F0, 0xFFD67E, 0xCB86DB, 0x8EEE98, 0xFF93B2, 0xFB6F5F];
+        let selected_color = std::rc::Rc::new(Cell::new(COLORS[0]));
+        let color_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .halign(gtk::Align::Center)
+            .build();
+        for &col in COLORS {
+            let r = (col >> 16) & 0xFF;
+            let g = (col >> 8) & 0xFF;
+            let b = col & 0xFF;
+            let sw = gtk::Button::builder()
+                .width_request(34)
+                .height_request(34)
+                .build();
+            sw.add_css_class("circular");
+            sw.add_css_class("forum-topic-color-swatch");
+            let p = gtk::CssProvider::new();
+            p.load_from_string(&format!(
+                "button.forum-topic-color-swatch {{ background: rgb({r}, {g}, {b}); }}"
+            ));
+            sw.style_context()
+                .add_provider(&p, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+            let sc = selected_color.clone();
+            sw.connect_clicked(move |_| {
+                haptics::trigger("button-pressed");
+                sc.set(col);
+            });
+            color_box.append(&sw);
+        }
+
+        vbox.append(&list);
+        vbox.append(&color_box);
+        tv.set_content(Some(&vbox));
+        dialog.set_child(Some(&tv));
+
+        create_btn.connect_clicked(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            dialog,
+            #[weak]
+            name_row,
+            move |btn| {
+                let name = name_row.text().trim().to_string();
+                if name.is_empty() {
+                    return;
+                }
+                let color = selected_color.get();
+                btn.set_sensitive(false);
+                let btn_w = btn.downgrade();
+                utils::spawn(clone!(
+                    #[weak]
+                    obj,
+                    #[weak]
+                    dialog,
+                    async move {
+                        let res = tdlib::functions::create_forum_topic(
+                            chat_id,
+                            name.clone(),
+                            false,
+                            tdlib::types::ForumTopicIcon {
+                                color,
+                                custom_emoji_id: 0,
+                            },
+                            client_id,
+                        )
+                        .await;
+                        if let Some(b) = btn_w.upgrade() {
+                            b.set_sensitive(true);
+                        }
+                        match res {
+                            Ok(tdlib::enums::ForumTopicInfo::ForumTopicInfo(info)) => {
+                                haptics::trigger("button-pressed");
+                                dialog.close();
+                                if let Some(chat) = obj.chat() {
+                                    obj.load_forum_topics(&chat);
+                                }
+                                obj.open_forum_topic(info.forum_topic_id, Some(info.name));
+                            }
+                            Err(e) => utils::show_toast(&obj, e.message),
+                        }
+                    }
+                ));
+            }
+        ));
+
+        dialog.present(Some(&win));
     }
 
     pub(crate) fn sticky(&self) -> bool {

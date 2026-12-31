@@ -30,6 +30,7 @@ impl StickerPicker {
         parent: &gtk::Window,
         chat: &model::Chat,
         reply_to: i64,
+        forum_topic_id: i32,
         on_sent: F,
     ) {
         let on_sent = Rc::new(on_sent);
@@ -261,7 +262,12 @@ impl StickerPicker {
                         },
                     );
                     match tdlib::functions::send_message(
-                        chat_id, None, reply_opt, None, content, client_id,
+                        chat_id,
+                        make_message_topic(forum_topic_id),
+                        reply_opt,
+                        None,
+                        content,
+                        client_id,
                     )
                     .await
                     {
@@ -843,7 +849,12 @@ impl StickerPicker {
                                             },
                                         );
                                     match tdlib::functions::send_message(
-                                        chat_id, None, reply_opt, None, content, client_id,
+                                        chat_id,
+                                        make_message_topic(forum_topic_id),
+                                        reply_opt,
+                                        None,
+                                        content,
+                                        client_id,
                                     )
                                     .await
                                     {
@@ -986,6 +997,12 @@ fn load_raster_into_picture(
             pic.set_paintable(Some(&tex));
         }
     });
+}
+
+fn make_message_topic(forum_topic_id: i32) -> Option<tdlib::enums::MessageTopic> {
+    (forum_topic_id > 0).then(|| {
+        tdlib::enums::MessageTopic::Forum(tdlib::types::MessageTopicForum { forum_topic_id })
+    })
 }
 
 fn make_reply_to(reply_to: i64) -> Option<tdlib::enums::InputMessageReplyTo> {

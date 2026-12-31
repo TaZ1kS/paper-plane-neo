@@ -145,6 +145,30 @@
           </object>
         </child>
         <child type="top">
+          <object class="GtkRevealer" id="topics_bar_revealer">
+            <property name="reveal-child">False</property>
+            <child>
+              <object class="GtkScrolledWindow">
+                <property name="vscrollbar-policy">never</property>
+                <property name="hscrollbar-policy">automatic</property>
+                <style>
+                  <class name="forum-topics-bar"/>
+                </style>
+                <child>
+                  <object class="GtkBox" id="topics_bar_box">
+                    <property name="orientation">horizontal</property>
+                    <property name="spacing">6</property>
+                    <property name="margin-start">8</property>
+                    <property name="margin-end">8</property>
+                    <property name="margin-top">6</property>
+                    <property name="margin-bottom">6</property>
+                  </object>
+                </child>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child type="top">
           <object class="GtkRevealer" id="pinned_revealer">
             <property name="reveal-child">False</property>
             <child>
@@ -221,7 +245,13 @@
           </object>
         </child>
         <property name="content">
-          <object class="GtkOverlay">
+          <object class="GtkStack" id="forum_content_stack">
+            <property name="transition-type">slide-left-right</property>
+            <child>
+              <object class="GtkStackPage">
+                <property name="name">messages</property>
+                <property name="child">
+                  <object class="GtkOverlay">
             <child type="overlay">
               <object class="GtkBox">
                 <property name="orientation">vertical</property>
@@ -341,6 +371,89 @@
               </object>
             </child>
           </object>
+                </property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkStackPage">
+                <property name="name">topics</property>
+                <property name="child">
+                  <object class="GtkScrolledWindow">
+                    <property name="hscrollbar-policy">never</property>
+                    <property name="vexpand">True</property>
+                    <child>
+                      <object class="AdwClamp">
+                        <property name="maximum-size">680</property>
+                        <property name="tightening-threshold">480</property>
+                        <child>
+                          <object class="GtkBox">
+                            <property name="orientation">vertical</property>
+                            <property name="spacing">10</property>
+                            <property name="margin-top">12</property>
+                            <property name="margin-bottom">16</property>
+                            <property name="margin-start">12</property>
+                            <property name="margin-end">12</property>
+                            <child>
+                              <object class="GtkBox">
+                                <property name="orientation">horizontal</property>
+                                <property name="spacing">8</property>
+                                <child>
+                                  <object class="GtkLabel">
+                                    <property name="label" translatable="yes">Topics</property>
+                                    <property name="xalign">0</property>
+                                    <property name="hexpand">True</property>
+                                    <style>
+                                      <class name="title-4"/>
+                                    </style>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkButton" id="all_messages_button">
+                                    <property name="label" translatable="yes">All Messages</property>
+                                    <style>
+                                      <class name="pill"/>
+                                    </style>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkButton" id="new_topic_button">
+                                    <property name="icon-name">list-add-symbolic</property>
+                                    <property name="tooltip-text" translatable="yes">New Topic</property>
+                                    <property name="action-name">chat-history.create-topic</property>
+                                    <style>
+                                      <class name="circular"/>
+                                      <class name="suggested-action"/>
+                                    </style>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkLabel" id="topics_status_label">
+                                <property name="label" translatable="yes">Loading topics…</property>
+                                <property name="margin-top">24</property>
+                                <style>
+                                  <class name="dim-label"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkListBox" id="topics_list_box">
+                                <property name="selection-mode">none</property>
+                                <style>
+                                  <class name="boxed-list"/>
+                                </style>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+                      </object>
+                    </child>
+                  </object>
+                </property>
+              </object>
+            </child>
+          </object>
         </property>
         <child type="bottom">
           <object class="AdwClamp">
@@ -363,6 +476,11 @@
       <item>
         <attribute name="label" translatable="yes">View Info</attribute>
         <attribute name="action">chat-history.view-info</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Topics</attribute>
+        <attribute name="action">chat-history.show-topics</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
       </item>
       <item>
         <attribute name="label" translatable="yes">Toggle Mute</attribute>

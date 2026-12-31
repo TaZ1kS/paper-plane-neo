@@ -26,6 +26,7 @@ mod imp {
     #[derive(Debug, Default)]
     pub(crate) struct ChatHistoryModel {
         pub(super) chat: glib::WeakRef<model::Chat>,
+        pub(super) forum_topic_id: Cell<i32>,
         pub(super) is_loading: Cell<bool>,
         pub(super) initial_last_read_inbox_id: Cell<i64>,
         pub(super) unread_divider_inserted: Cell<bool>,
@@ -86,10 +87,15 @@ glib::wrapper! {
 
 impl ChatHistoryModel {
     pub(crate) fn new(chat: &model::Chat) -> Self {
+        Self::new_for_topic(chat, 0)
+    }
+
+    pub(crate) fn new_for_topic(chat: &model::Chat, forum_topic_id: i32) -> Self {
         let obj: ChatHistoryModel = glib::Object::new();
 
         obj.imp().chat.set(Some(chat));
-        if chat.unread_count() > 0 && chat.last_read_inbox_message_id() > 0 {
+        obj.imp().forum_topic_id.set(forum_topic_id);
+        if forum_topic_id == 0 && chat.unread_count() > 0 && chat.last_read_inbox_message_id() > 0 {
             obj.imp()
                 .initial_last_read_inbox_id
                 .set(chat.last_read_inbox_message_id());
@@ -99,6 +105,10 @@ impl ChatHistoryModel {
             #[weak]
             obj,
             move |_, message| {
+                let topic_id = obj.imp().forum_topic_id.get();
+                if topic_id > 0 && message.forum_topic_id() != topic_id {
+                    return;
+                }
                 obj.push_back(message);
             }
         ));
@@ -137,7 +147,13 @@ impl ChatHistoryModel {
 
         imp.is_loading.set(true);
 
-        let result = chat.get_chat_history(oldest_message_id, limit).await;
+        let topic_id = imp.forum_topic_id.get();
+        let result = if topic_id > 0 {
+            chat.get_forum_topic_history(topic_id, oldest_message_id, limit)
+                .await
+        } else {
+            chat.get_chat_history(oldest_message_id, limit).await
+        };
 
         imp.is_loading.set(false);
 
