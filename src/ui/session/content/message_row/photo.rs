@@ -255,7 +255,7 @@ impl MessagePhoto {
             let file_id = photo_size.photo.id;
             let session = message.chat_().session_();
 
-            let auto_dl = gio::Settings::new(crate::config::APP_ID).boolean("auto-download-photos");
+            let auto_dl = utils::app_settings().boolean("auto-download-photos");
             if utils::is_valid_local_file(&photo_size.photo) {
                 self.load_photo(photo_size.photo.local.path, file_id, session, true);
             } else {

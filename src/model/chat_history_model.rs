@@ -27,6 +27,8 @@ mod imp {
     pub(crate) struct ChatHistoryModel {
         pub(super) chat: glib::WeakRef<model::Chat>,
         pub(super) is_loading: Cell<bool>,
+        pub(super) initial_last_read_inbox_id: Cell<i64>,
+        pub(super) unread_divider_inserted: Cell<bool>,
         /// Chronological order: oldest item at index 0, newest item at index `len - 1`.
         pub(super) list: RefCell<VecDeque<model::ChatHistoryItem>>,
     }
@@ -87,6 +89,11 @@ impl ChatHistoryModel {
         let obj: ChatHistoryModel = glib::Object::new();
 
         obj.imp().chat.set(Some(chat));
+        if chat.unread_count() > 0 && chat.last_read_inbox_message_id() > 0 {
+            obj.imp()
+                .initial_last_read_inbox_id
+                .set(chat.last_read_inbox_message_id());
+        }
 
         chat.connect_new_message(clone!(
             #[weak]
@@ -224,9 +231,16 @@ impl ChatHistoryModel {
                 }
             }
 
-            let mut prefix: Vec<model::ChatHistoryItem> = Vec::with_capacity(messages.len() + 4);
+            let last_read_id = imp.initial_last_read_inbox_id.get();
+            let mut inserted_unread = imp.unread_divider_inserted.get();
+            let list_first_msg_id = list.iter().find_map(|i| i.message().map(|m| m.id()));
+            let has_newer_after = list_first_msg_id.is_some_and(|id| id > last_read_id);
+
+            let mut prefix: Vec<model::ChatHistoryItem> = Vec::with_capacity(messages.len() + 5);
             let mut prev_ymd: Option<(i32, i32, i32)> = None;
-            for message in messages {
+            let msg_count = messages.len();
+            for (idx, message) in messages.into_iter().enumerate() {
+                let msg_id = message.id();
                 let item = model::ChatHistoryItem::for_message(message);
                 if let Some(ts) = item.message_timestamp() {
                     let ymd = ts.ymd();
@@ -235,7 +249,26 @@ impl ChatHistoryModel {
                         prev_ymd = Some(ymd);
                     }
                 }
+                if last_read_id > 0
+                    && !inserted_unread
+                    && msg_id > last_read_id
+                    && idx > 0
+                {
+                    prefix.push(model::ChatHistoryItem::for_unread_divider());
+                    inserted_unread = true;
+                }
                 prefix.push(item);
+                if last_read_id > 0
+                    && !inserted_unread
+                    && msg_id == last_read_id
+                    && (idx + 1 < msg_count || has_newer_after)
+                {
+                    prefix.push(model::ChatHistoryItem::for_unread_divider());
+                    inserted_unread = true;
+                }
+            }
+            if inserted_unread {
+                imp.unread_divider_inserted.set(true);
             }
 
             let added = prefix.len() as u32;
@@ -319,6 +352,35 @@ impl ChatHistoryModel {
             return false;
         };
         curr.sender().id() == prev.sender().id() && (curr.date() - prev.date()).abs() < 300
+    }
+
+    pub(crate) fn is_same_album_as_previous(&self, message_id: i64) -> bool {
+        let list = self.imp().list.borrow();
+        let Some(idx) = list
+            .iter()
+            .position(|item| item.message().is_some_and(|m| m.id() == message_id))
+        else {
+            return false;
+        };
+        if idx == 0 {
+            return false;
+        }
+        let (Some(curr), Some(prev)) = (list[idx].message(), list[idx - 1].message()) else {
+            return false;
+        };
+        curr.media_album_id() != 0 && curr.media_album_id() == prev.media_album_id()
+    }
+
+    pub(crate) fn ordered_messages(
+        &self,
+        ids: &std::collections::HashSet<i64>,
+    ) -> Vec<model::Message> {
+        self.imp()
+            .list
+            .borrow()
+            .iter()
+            .filter_map(|item| item.message().filter(|m| ids.contains(&m.id())).cloned())
+            .collect()
     }
 
     pub(crate) fn downloaded_photos(&self) -> Vec<(i64, String, Option<String>)> {

@@ -67,6 +67,8 @@ mod imp {
         #[template_child]
         pub(super) notify_channel_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
+        pub(super) background_mode_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
         pub(super) cache_size_label: TemplateChild<gtk::Label>,
     }
 
@@ -418,9 +420,22 @@ impl PreferencesDialog {
             ("auto-download-photos", &*imp.auto_download_photos_row),
             ("auto-download-videos", &*imp.auto_download_videos_row),
             ("send-by-enter", &*imp.send_by_enter_row),
+            ("background-mode", &*imp.background_mode_row),
         ] {
             settings.bind(key, row, "active").build();
         }
+        imp.background_mode_row.connect_active_notify(|row| {
+            if !row.is_active() {
+                if let Some(app) = row
+                    .root()
+                    .and_downcast::<gtk::Window>()
+                    .and_then(|w| w.application())
+                    .and_downcast::<crate::Application>()
+                {
+                    app.set_background_hold(false);
+                }
+            }
+        });
         let pin_status = if settings.string("app-pin-hash").is_empty() {
             gettext("Disabled")
         } else {

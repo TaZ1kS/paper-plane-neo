@@ -340,6 +340,79 @@ impl SendMediaWindow {
         let client_id = chat.session_().client_().id();
         let reply_id = *imp.reply_to.get().unwrap();
 
+        let is_album = !send_as_file
+            && paths.len() >= 2
+            && paths.len() <= 10
+            && paths.iter().all(|p| is_image_path(p) || is_video_path(p));
+
+        if is_album {
+            let mut contents = Vec::with_capacity(paths.len());
+            for (idx, path) in paths.iter().enumerate() {
+                let file = InputFile::Local(InputFileLocal { path: path.clone() });
+                let msg_caption = if idx == 0 { caption.clone() } else { None };
+                let content = if is_image_path(path) {
+                    let (width, height) = gdk::Texture::from_filename(path)
+                        .map(|t| (t.width(), t.height()))
+                        .unwrap_or((0, 0));
+                    InputMessageContent::InputMessagePhoto(InputMessagePhoto {
+                        photo: file,
+                        thumbnail: None,
+                        added_sticker_file_ids: vec![],
+                        width,
+                        height,
+                        caption: msg_caption,
+                        show_caption_above_media: false,
+                        self_destruct_type: None,
+                        has_spoiler: false,
+                    })
+                } else {
+                    InputMessageContent::InputMessageVideo(InputMessageVideo {
+                        video: file,
+                        thumbnail: None,
+                        cover: None,
+                        start_timestamp: 0,
+                        added_sticker_file_ids: vec![],
+                        duration: 0,
+                        width: 0,
+                        height: 0,
+                        supports_streaming: true,
+                        caption: msg_caption,
+                        show_caption_above_media: false,
+                        self_destruct_type: None,
+                        has_spoiler: false,
+                    })
+                };
+                contents.push(content);
+            }
+            let reply_to = if reply_id != 0 {
+                Some(InputMessageReplyTo::Message(InputMessageReplyToMessage {
+                    message_id: reply_id,
+                    quote: None,
+                    checklist_task_id: 0,
+                }))
+            } else {
+                None
+            };
+            if let Err(e) = tdlib::functions::send_message_album(
+                chat_id, None, reply_to, None, contents, client_id,
+            )
+            .await
+            {
+                imp.toast_overlay.add_toast(
+                    adw::Toast::builder()
+                        .title(e.message)
+                        .timeout(3)
+                        .priority(adw::ToastPriority::High)
+                        .build(),
+                );
+                imp.send_button.set_sensitive(true);
+                return;
+            }
+            self.emit_by_name::<()>("sent", &[]);
+            self.close();
+            return;
+        }
+
         for (idx, path) in paths.into_iter().enumerate() {
             let file = InputFile::Local(InputFileLocal { path: path.clone() });
             let msg_caption = if idx == 0 { caption.clone() } else { None };

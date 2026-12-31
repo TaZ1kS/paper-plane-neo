@@ -65,6 +65,24 @@ menu model {
     }
 
     item {
+      label: _("_Select");
+      action: "message-row.select";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Pin Message");
+      action: "message-row.pin";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Unpin Message");
+      action: "message-row.unpin";
+      hidden-when: "action-disabled";
+    }
+
+    item {
       label: _("_Edit");
       action: "message-row.edit";
       hidden-when: "action-disabled";

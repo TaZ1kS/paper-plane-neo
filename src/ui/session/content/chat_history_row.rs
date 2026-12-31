@@ -139,8 +139,9 @@ impl ChatHistoryRow {
                             | MessageScreenshotTaken
                             | MessageGameScore(_)
                             | MessageContactRegistered => {
-                                self.get_or_create_event_row()
-                                    .set_label(&strings::message_content(message));
+                                let child = self.get_or_create_event_row();
+                                child.remove_css_class("unread-divider");
+                                child.set_label(&strings::message_content(message));
                             }
                             _ => self.update_or_create_message_row(message.to_owned().upcast()),
                         }
@@ -156,7 +157,13 @@ impl ChatHistoryRow {
                         let date = date.format(&fmt).unwrap().to_string();
 
                         let child = self.get_or_create_event_row();
+                        child.remove_css_class("unread-divider");
                         child.set_label(&date);
+                    }
+                    model::ChatHistoryItemType::UnreadDivider => {
+                        let child = self.get_or_create_event_row();
+                        child.add_css_class("unread-divider");
+                        child.set_label(&gettext("Unread Messages"));
                     }
                 }
             } else if let Some(sponsored_message) = item.downcast_ref::<model::SponsoredMessage>() {

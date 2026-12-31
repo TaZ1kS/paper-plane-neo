@@ -734,3 +734,46 @@ progressbar.poll-bar progress {
   transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+/* ===== Cycle 2: Grouping, Albums, Selection Mode, Inline Keyboards, Unread Divider ===== */
+messagerow.grouped-continuation messagebubble:not(.outgoing) {
+  border-top-left-radius: 6px;
+}
+
+messagerow.grouped-continuation messagebubble.outgoing {
+  border-top-right-radius: 6px;
+}
+
+messagerow.album-continuation {
+  margin-top: -4px;
+}
+
+messagerow.selected-message messagebubble,
+messagerow.selected-message messagevideonote {
+  box-shadow: 0 0 0 2px @accent_bg_color;
+}
+
+button.inline-kb-button {
+  min-height: 38px;
+  border-radius: 10px;
+  background-color: alpha(currentColor, 0.08);
+  font-weight: 600;
+  font-size: small;
+  padding: 4px 8px;
+}
+
+.unread-divider .event-row {
+  background-color: alpha(@accent_bg_color, 0.22);
+  color: @accent_color;
+  padding: 4px 14px;
+}
+
+.selection-toolbar {
+  background-color: @headerbar_bg_color;
+  border-bottom: 1px solid alpha(currentColor, 0.12);
+  padding: 4px 8px;
+}
+
+window.oled-black .selection-toolbar {
+  background-color: #000000;
+}
+

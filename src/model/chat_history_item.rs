@@ -12,6 +12,7 @@ use crate::model;
 pub(crate) enum ChatHistoryItemType {
     Message(model::Message),
     DayDivider(glib::DateTime),
+    UnreadDivider,
 }
 
 mod imp {
@@ -63,6 +64,11 @@ impl ChatHistoryItem {
 
     pub(crate) fn for_day_divider(day: glib::DateTime) -> Self {
         let type_ = ChatHistoryItemType::DayDivider(day);
+        glib::Object::builder().property("type", type_).build()
+    }
+
+    pub(crate) fn for_unread_divider() -> Self {
+        let type_ = ChatHistoryItemType::UnreadDivider;
         glib::Object::builder().property("type", type_).build()
     }
 

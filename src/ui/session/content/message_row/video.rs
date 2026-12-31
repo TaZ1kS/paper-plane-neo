@@ -190,7 +190,7 @@ impl MessageVideo {
         imp.picture.set_aspect_ratio(aspect_ratio);
 
         let file_id = file.id;
-        let auto_dl = gtk::gio::Settings::new(crate::config::APP_ID).boolean("auto-download-videos");
+        let auto_dl = utils::app_settings().boolean("auto-download-videos");
         if utils::is_valid_local_file(&file) {
             self.load_video(&file.local.path, file_id, session, true);
         } else {

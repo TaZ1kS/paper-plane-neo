@@ -78,6 +78,8 @@ pub(crate) fn convert_to_markup(text: String, entity: &tdlib::enums::TextEntityT
         Italic => format!("<i>{text}</i>"),
         Underline => format!("<u>{text}</u>"),
         Strikethrough => format!("<s>{text}</s>"),
+        Spoiler => format!("<span background='#44888888' foreground='#99999999'>{text}</span>"),
+        BlockQuote | ExpandableBlockQuote => format!("<i>❝ {text}</i>"),
         Code | Pre | PreCode(_) => format!("<tt>{text}</tt>"),
         TextUrl(data) => format!("<a href='{}'>{}</a>", escape(&data.url), text),
         _ => text,
@@ -287,19 +289,29 @@ pub(crate) fn decode_image_from_path(path: &str) -> Result<gdk::MemoryTexture, D
     Ok(texture)
 }
 
+pub(crate) fn app_settings() -> gio::Settings {
+    thread_local! {
+        static SETTINGS: std::cell::OnceCell<gio::Settings> = const { std::cell::OnceCell::new() };
+    }
+    SETTINGS.with(|cell| {
+        cell.get_or_init(|| gio::Settings::new(config::APP_ID))
+            .clone()
+    })
+}
+
 pub(crate) fn show_toast<W: IsA<gtk::Widget>>(widget: &W, title: impl Into<glib::GString>) {
-    widget
+    if let Some(overlay) = widget
         .ancestor(adw::ToastOverlay::static_type())
-        .unwrap()
-        .downcast::<adw::ToastOverlay>()
-        .unwrap()
-        .add_toast(
+        .and_downcast::<adw::ToastOverlay>()
+    {
+        overlay.add_toast(
             adw::Toast::builder()
                 .title(title)
                 .timeout(3)
                 .priority(adw::ToastPriority::High)
                 .build(),
         );
+    }
 }
 
 pub(crate) fn ancestor<W: IsA<gtk::Widget>, T: IsA<gtk::Widget>>(widget: &W) -> T {

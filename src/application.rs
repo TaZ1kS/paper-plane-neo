@@ -1,4 +1,5 @@
 use std::cell::OnceCell;
+use std::cell::RefCell;
 
 use adw::prelude::AdwDialogExt;
 use adw::subclass::prelude::*;
@@ -17,6 +18,7 @@ mod imp {
     #[derive(Debug, Default)]
     pub(crate) struct Application {
         pub(super) window: OnceCell<glib::WeakRef<ui::Window>>,
+        pub(super) bg_hold: RefCell<Option<gio::ApplicationHoldGuard>>,
     }
 
     #[glib::object_subclass]
@@ -34,8 +36,9 @@ mod imp {
 
             let obj = self.obj();
 
-            if let Some(window) = self.window.get() {
-                window.upgrade().unwrap().present();
+            if let Some(window) = self.window.get().and_then(|w| w.upgrade()) {
+                window.set_visible(true);
+                window.present();
                 return;
             }
 
@@ -96,6 +99,15 @@ impl Application {
         self.imp().window.get().unwrap().upgrade().unwrap()
     }
 
+    pub(crate) fn set_background_hold(&self, hold: bool) {
+        let mut guard = self.imp().bg_hold.borrow_mut();
+        if hold && guard.is_none() {
+            *guard = Some(self.hold());
+        } else if !hold {
+            guard.take();
+        }
+    }
+
     fn setup_gactions(&self) {
         // Quit
         let action_quit = gio::SimpleAction::new("quit", None);
@@ -103,6 +115,7 @@ impl Application {
             #[weak(rename_to = app)]
             self,
             move |_, _| {
+                app.set_background_hold(false);
                 // This is needed to trigger the delete event and saving the window state
                 app.main_window().close();
                 app.quit();
@@ -133,6 +146,35 @@ impl Application {
             }
         ));
         self.add_action(&action_select_chat);
+
+        // Mark chat as read (from notification action button)
+        let action_mark_read = gio::SimpleAction::new(
+            "mark-chat-read",
+            Some(glib::VariantTy::new("(ix)").unwrap()),
+        );
+        action_mark_read.connect_activate(clone!(
+            #[weak(rename_to = app)]
+            self,
+            move |_, data| {
+                if let Some((client_id, chat_id)) = data.and_then(|d| d.get::<(i32, i64)>()) {
+                    if let Some(session) = app
+                        .main_window()
+                        .client_manager_view()
+                        .client_manager()
+                        .session_by_client_id(client_id)
+                    {
+                        if let Some(chat) = session.try_chat(chat_id) {
+                            crate::utils::spawn(async move {
+                                if let Err(e) = chat.mark_as_read().await {
+                                    log::warn!("Failed to mark chat as read: {e:?}");
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+        ));
+        self.add_action(&action_mark_read);
 
         // New login on production server
         let action_new_login_production_server =

@@ -89,6 +89,14 @@ mod imp {
                 log::warn!("Failed to save window state, {}", &err);
             }
 
+            if utils::app_settings().boolean("background-mode") {
+                if let Some(app) = self.obj().application().and_downcast::<Application>() {
+                    app.set_background_hold(true);
+                }
+                self.obj().set_visible(false);
+                return glib::Propagation::Stop;
+            }
+
             // Pass close request on to the parent
             self.parent_close_request()
         }
@@ -166,6 +174,11 @@ impl Window {
 
                     let notification = gio::Notification::new(&chat.title());
                     notification.set_body(Some(&body));
+                    notification.add_button_with_target_value(
+                        &gettext("Mark as Read"),
+                        "app.mark-chat-read",
+                        Some(&(session.client_().id(), chat.id()).to_variant()),
+                    );
 
                     Some(notification)
                 }
@@ -173,6 +186,11 @@ impl Window {
                     let body = gettext("Incoming call");
                     let notification = gio::Notification::new(&chat.title());
                     notification.set_body(Some(&body));
+                    notification.add_button_with_target_value(
+                        &gettext("Mark as Read"),
+                        "app.mark-chat-read",
+                        Some(&(session.client_().id(), chat.id()).to_variant()),
+                    );
 
                     Some(notification)
                 }

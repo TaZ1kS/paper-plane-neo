@@ -6,7 +6,6 @@ use gettextrs::gettext;
 use glib::clone;
 use glib::closure;
 use gtk::gdk;
-use gtk::gio;
 use gtk::glib;
 use gtk::graphene;
 use gtk::prelude::*;
@@ -106,7 +105,7 @@ mod imp {
         #[template_callback]
         fn on_drag_update(&self, offset_x: f64, offset_y: f64) {
             let obj = self.obj();
-            if !gio::Settings::new(crate::config::APP_ID).boolean("swipe-chat-actions") {
+            if !utils::app_settings().boolean("swipe-chat-actions") {
                 return;
             }
             if offset_x.abs() > 18.0 && offset_x.abs() > offset_y.abs() * 1.6 {

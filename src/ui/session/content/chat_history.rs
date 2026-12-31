@@ -41,6 +41,11 @@ mod imp {
         pub(super) viewed_message_ids_changed: Cell<bool>,
         pub(super) viewed_flush_scheduled: Cell<bool>,
         pub(super) pinned_message_id: Cell<i64>,
+        pub(super) pinned_messages: RefCell<Vec<(i64, String)>>,
+        pub(super) pinned_index: Cell<usize>,
+        pub(super) pinned_handler: RefCell<Option<glib::SignalHandlerId>>,
+        pub(super) selection_mode: Cell<bool>,
+        pub(super) selected_message_ids: RefCell<HashSet<i64>>,
         pub(super) back_swipe_offset_x: Cell<f32>,
         pub(super) back_swipe_threshold_crossed: Cell<bool>,
         pub(super) back_snap_animating: Cell<bool>,
@@ -71,9 +76,15 @@ mod imp {
         #[template_child]
         pub(super) pinned_banner: TemplateChild<gtk::Box>,
         #[template_child]
+        pub(super) pinned_title_label: TemplateChild<gtk::Label>,
+        #[template_child]
         pub(super) pinned_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub(super) pinned_close_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) selection_revealer: TemplateChild<gtk::Revealer>,
+        #[template_child]
+        pub(super) selection_count_label: TemplateChild<gtk::Label>,
     }
 
     #[glib::object_subclass]
@@ -99,6 +110,18 @@ mod imp {
                     widget.jump_to_unread_mention();
                 },
             );
+            klass.install_action("chat-history.exit-selection", None, move |widget, _, _| {
+                widget.exit_selection_mode();
+            });
+            klass.install_action("chat-history.selection-copy", None, move |widget, _, _| {
+                widget.selection_copy();
+            });
+            klass.install_action("chat-history.selection-forward", None, move |widget, _, _| {
+                widget.selection_forward();
+            });
+            klass.install_action("chat-history.selection-delete", None, move |widget, _, _| {
+                widget.selection_delete();
+            });
             klass.install_action(
                 "chat-history.reply",
                 Some(glib::VariantTy::INT64),
@@ -181,7 +204,7 @@ mod imp {
                 #[weak]
                 obj,
                 move |_, offset_x, offset_y| {
-                    if !gio::Settings::new(crate::config::APP_ID).boolean("swipe-to-back") {
+                    if !utils::app_settings().boolean("swipe-to-back") {
                         return;
                     }
                     let imp = obj.imp();
@@ -205,8 +228,7 @@ mod imp {
                 move |_, offset_x, offset_y| {
                     let triggered = obj.imp().back_swipe_threshold_crossed.get()
                         || (offset_x >= 72.0 && offset_x > offset_y.abs() * 1.5);
-                    let enabled =
-                        gio::Settings::new(crate::config::APP_ID).boolean("swipe-to-back");
+                    let enabled = utils::app_settings().boolean("swipe-to-back");
                     if triggered && enabled {
                         obj.imp().back_swipe_offset_x.set(0.0);
                         obj.imp().back_swipe_threshold_crossed.set(false);
@@ -226,19 +248,49 @@ mod imp {
             ));
             self.scrolled_window.add_controller(back_drag);
 
-            // Tap pinned banner to jump to the pinned message.
+            // Tap pinned banner to jump to the current pinned message and cycle through pinned messages.
             let pinned_click = gtk::GestureClick::builder().button(1).build();
             pinned_click.connect_released(clone!(
                 #[weak]
                 obj,
                 move |_, _, _, _| {
-                    let pinned_id = obj.imp().pinned_message_id.get();
-                    if pinned_id != 0 {
-                        obj.scroll_to_message(pinned_id);
+                    let imp = obj.imp();
+                    let list_len = imp.pinned_messages.borrow().len();
+                    if list_len > 0 {
+                        let idx = imp.pinned_index.get() % list_len;
+                        let target_id = imp.pinned_messages.borrow()[idx].0;
+                        obj.scroll_to_message(target_id);
+                        if list_len > 1 {
+                            imp.pinned_index.set((idx + 1) % list_len);
+                            obj.update_pinned_banner();
+                        }
+                    } else {
+                        let pinned_id = imp.pinned_message_id.get();
+                        if pinned_id != 0 {
+                            obj.scroll_to_message(pinned_id);
+                        }
                     }
                 }
             ));
             self.pinned_banner.add_controller(pinned_click);
+
+            // Exit selection mode on Escape.
+            let esc_ctrl = gtk::EventControllerKey::new();
+            esc_ctrl.connect_key_pressed(clone!(
+                #[weak]
+                obj,
+                #[upgrade_or]
+                glib::Propagation::Proceed,
+                move |_, key, _, _| {
+                    if key == gtk::gdk::Key::Escape && obj.imp().selection_mode.get() {
+                        obj.exit_selection_mode();
+                        glib::Propagation::Stop
+                    } else {
+                        glib::Propagation::Proceed
+                    }
+                }
+            ));
+            obj.add_controller(esc_ctrl);
 
             let adj = self.list_view.vadjustment().unwrap();
             adj.connect_value_changed(clone!(
@@ -597,6 +649,292 @@ impl ChatHistory {
             .is_some_and(|m| m.is_grouped_with_previous(message_id))
     }
 
+    pub(crate) fn is_same_album_as_previous(&self, message_id: i64) -> bool {
+        self.imp()
+            .model
+            .borrow()
+            .as_ref()
+            .is_some_and(|m| m.is_same_album_as_previous(message_id))
+    }
+
+    pub(crate) fn is_selection_mode(&self) -> bool {
+        self.imp().selection_mode.get()
+    }
+
+    pub(crate) fn is_message_selected(&self, message_id: i64) -> bool {
+        self.imp().selected_message_ids.borrow().contains(&message_id)
+    }
+
+    pub(crate) fn enter_selection_mode(&self, message_id: i64) {
+        let imp = self.imp();
+        imp.selection_mode.set(true);
+        imp.selected_message_ids.borrow_mut().insert(message_id);
+        self.update_selection_toolbar();
+        self.refresh_visible_rows_state();
+    }
+
+    pub(crate) fn toggle_message_selection(&self, message_id: i64) -> bool {
+        let imp = self.imp();
+        let selected = {
+            let mut ids = imp.selected_message_ids.borrow_mut();
+            if ids.contains(&message_id) {
+                ids.remove(&message_id);
+                false
+            } else {
+                ids.insert(message_id);
+                true
+            }
+        };
+        if imp.selected_message_ids.borrow().is_empty() {
+            self.exit_selection_mode();
+            return false;
+        }
+        self.update_selection_toolbar();
+        selected
+    }
+
+    pub(crate) fn exit_selection_mode(&self) {
+        let imp = self.imp();
+        if !imp.selection_mode.replace(false) && imp.selected_message_ids.borrow().is_empty() {
+            return;
+        }
+        imp.selected_message_ids.borrow_mut().clear();
+        imp.selection_revealer.set_reveal_child(false);
+        self.refresh_visible_rows_state();
+    }
+
+    fn update_selection_toolbar(&self) {
+        let imp = self.imp();
+        let count = imp.selected_message_ids.borrow().len() as u32;
+        if count == 0 {
+            imp.selection_revealer.set_reveal_child(false);
+        } else {
+            imp.selection_count_label.set_label(&ngettext_f(
+                "{num} selected",
+                "{num} selected",
+                count,
+                &[("num", &count.to_string())],
+            ));
+            imp.selection_revealer.set_reveal_child(true);
+        }
+    }
+
+    fn refresh_visible_rows_state(&self) {
+        let list_widget: gtk::Widget = self.imp().list_view.clone().upcast();
+        refresh_message_rows_recursive(&list_widget);
+    }
+
+    fn selection_copy(&self) {
+        let imp = self.imp();
+        let ids = imp.selected_message_ids.borrow().clone();
+        if ids.is_empty() {
+            return;
+        }
+        let Some(model) = imp.model.borrow().clone() else {
+            return;
+        };
+        let msgs = model.ordered_messages(&ids);
+        let mut parts = Vec::new();
+        for msg in msgs {
+            let txt = match msg.content().0 {
+                tdlib::enums::MessageContent::MessageText(d) => d.text.text,
+                tdlib::enums::MessageContent::MessagePhoto(d) => d.caption.text,
+                tdlib::enums::MessageContent::MessageVideo(d) => d.caption.text,
+                tdlib::enums::MessageContent::MessageDocument(d) => d.caption.text,
+                tdlib::enums::MessageContent::MessageAnimation(d) => d.caption.text,
+                tdlib::enums::MessageContent::MessageAudio(d) => d.caption.text,
+                tdlib::enums::MessageContent::MessageVoiceNote(d) => d.caption.text,
+                _ => String::new(),
+            };
+            if !txt.is_empty() {
+                parts.push(txt);
+            }
+        }
+        if !parts.is_empty() {
+            self.clipboard().set_text(&parts.join("\n\n"));
+            haptics::trigger("button-pressed");
+            utils::show_toast(self, gettext("Copied to clipboard"));
+        }
+        self.exit_selection_mode();
+    }
+
+    fn selection_forward(&self) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let Some(window) = self.parent_window() else {
+            return;
+        };
+        let ids: Vec<i64> = {
+            let set = self.imp().selected_message_ids.borrow();
+            let mut v: Vec<i64> = set.iter().copied().collect();
+            v.sort_unstable();
+            v
+        };
+        if ids.is_empty() {
+            return;
+        }
+        let session = chat.session_();
+        let from_chat_id = chat.id();
+        self.exit_selection_mode();
+        Self::show_forward_messages_dialog(&window, &session, from_chat_id, ids);
+    }
+
+    fn selection_delete(&self) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let Some(window) = self.parent_window() else {
+            return;
+        };
+        let ids: Vec<i64> = self
+            .imp()
+            .selected_message_ids
+            .borrow()
+            .iter()
+            .copied()
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let count = ids.len() as u32;
+        let dialog = adw::AlertDialog::builder()
+            .heading(gettext("Confirm Message Deletion"))
+            .body(ngettext_f(
+                "Delete {num} selected message?",
+                "Delete {num} selected messages?",
+                count,
+                &[("num", &count.to_string())],
+            ))
+            .build();
+        dialog.add_responses(&[("no", &gettext("_No")), ("yes", &gettext("_Delete"))]);
+        dialog.set_default_response(Some("no"));
+        dialog.set_close_response("no");
+        dialog.set_response_appearance("yes", adw::ResponseAppearance::Destructive);
+
+        let chat_id = chat.id();
+        let client_id = chat.session_().client_().id();
+        dialog.choose(
+            &window,
+            gio::Cancellable::NONE,
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |resp| {
+                    if resp == "yes" {
+                        haptics::trigger("button-pressed");
+                        obj.exit_selection_mode();
+                        utils::spawn(async move {
+                            if let Err(e) =
+                                tdlib::functions::delete_messages(chat_id, ids, true, client_id)
+                                    .await
+                            {
+                                log::warn!("Batch delete failed: {e:?}");
+                            }
+                        });
+                    }
+                }
+            ),
+        );
+    }
+
+    pub(crate) fn show_forward_messages_dialog(
+        parent: &gtk::Window,
+        session: &model::ClientStateSession,
+        from_chat_id: i64,
+        message_ids: Vec<i64>,
+    ) {
+        let chat_list = session.main_chat_list();
+        let dialog = adw::Dialog::builder()
+            .title(gettext("Forward Message"))
+            .content_width(340)
+            .content_height(480)
+            .build();
+
+        let toolbar_view = adw::ToolbarView::new();
+        toolbar_view.add_top_bar(&adw::HeaderBar::new());
+
+        let search_entry = gtk::SearchEntry::builder()
+            .placeholder_text(gettext("Search chats…"))
+            .margin_start(12)
+            .margin_end(12)
+            .margin_top(6)
+            .margin_bottom(6)
+            .build();
+        toolbar_view.add_top_bar(&search_entry);
+
+        let scrolled = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .build();
+        let list_box = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .margin_start(12)
+            .margin_end(12)
+            .margin_bottom(12)
+            .build();
+        list_box.add_css_class("boxed-list");
+        scrolled.set_child(Some(&list_box));
+        toolbar_view.set_content(Some(&scrolled));
+        dialog.set_child(Some(&toolbar_view));
+
+        let client_id = session.client_().id();
+        let mut all_rows: Vec<(String, adw::ActionRow)> = Vec::new();
+
+        for i in 0..chat_list.n_items().min(120) {
+            let Some(item) = chat_list.item(i).and_downcast::<model::ChatListItem>() else {
+                continue;
+            };
+            let Some(target_chat) = item.chat() else {
+                continue;
+            };
+            let target_chat_id = target_chat.id();
+            let title = target_chat.title();
+            let title_lower = title.to_lowercase();
+            let row = adw::ActionRow::builder()
+                .title(title)
+                .activatable(true)
+                .build();
+            let msg_ids = message_ids.clone();
+            row.connect_activated(clone!(
+                #[weak]
+                dialog,
+                move |_| {
+                    haptics::trigger("button-pressed");
+                    let ids = msg_ids.clone();
+                    utils::spawn(async move {
+                        if let Err(e) = tdlib::functions::forward_messages(
+                            target_chat_id,
+                            None,
+                            from_chat_id,
+                            ids,
+                            None,
+                            false,
+                            false,
+                            client_id,
+                        )
+                        .await
+                        {
+                            log::warn!("Failed to forward message(s): {:?}", e);
+                        }
+                    });
+                    dialog.close();
+                }
+            ));
+            list_box.append(&row);
+            all_rows.push((title_lower, row));
+        }
+
+        search_entry.connect_search_changed(move |entry| {
+            let q = entry.text().trim().to_lowercase();
+            for (title_lower, row) in &all_rows {
+                row.set_visible(q.is_empty() || title_lower.contains(&q));
+            }
+        });
+
+        dialog.present(Some(parent));
+    }
+
     pub(crate) fn gallery_items_for(
         &self,
         current_id: i64,
@@ -714,15 +1052,22 @@ impl ChatHistory {
             dialog.set_close_response("no");
             dialog.set_response_appearance("yes", adw::ResponseAppearance::Destructive);
 
-            if dialog.choose_future(&self.parent_window().unwrap()).await == "yes" {
-                match tdlib::functions::leave_chat(chat.id(), chat.session_().client_().id()).await
-                {
-                    Ok(_) => {
-                        // Unselect recently left chat
-                        utils::ancestor::<_, ui::Sidebar>(self)
-                            .set_selected_chat(Option::<model::Chat>::None);
+            if let Some(window) = self.parent_window() {
+                if dialog.choose_future(&window).await == "yes" {
+                    match tdlib::functions::leave_chat(chat.id(), chat.session_().client_().id())
+                        .await
+                    {
+                        Ok(_) => {
+                            // Unselect recently left chat
+                            if let Some(sidebar) = self
+                                .ancestor(ui::Sidebar::static_type())
+                                .and_downcast::<ui::Sidebar>()
+                            {
+                                sidebar.set_selected_chat(Option::<model::Chat>::None);
+                            }
+                        }
+                        Err(e) => log::warn!("Failed to leave chat: {:?}", e),
                     }
-                    Err(e) => log::warn!("Failed to leave chat: {:?}", e),
                 }
             }
         }
@@ -825,8 +1170,13 @@ impl ChatHistory {
             if let Some(handler) = imp.chat_handler.take() {
                 chat.disconnect(handler);
             }
+            if let Some(handler) = imp.pinned_handler.take() {
+                chat.disconnect(handler);
+            }
             perform_chat_action(chat.as_ref(), tdlib::functions::close_chat);
         }
+
+        self.exit_selection_mode();
 
         // Never leak viewed message IDs from the previous chat into the next one.
         imp.viewed_message_ids.borrow_mut().clear();
@@ -969,6 +1319,15 @@ impl ChatHistory {
             ));
             imp.chat_handler.replace(Some(handler));
 
+            let pinned_handler = chat.connect_pinned_changed(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |chat| {
+                    obj.fetch_pinned_message(chat);
+                }
+            ));
+            imp.pinned_handler.replace(Some(pinned_handler));
+
             let selection = gtk::NoSelection::new(Some(list_view_model));
             imp.list_view.set_model(Some(&selection));
 
@@ -1034,9 +1393,32 @@ impl ChatHistory {
         self.set_sticky(true);
     }
 
+    fn update_pinned_banner(&self) {
+        let imp = self.imp();
+        let list = imp.pinned_messages.borrow();
+        if list.is_empty() {
+            imp.pinned_message_id.set(0);
+            imp.pinned_revealer.set_reveal_child(false);
+            return;
+        }
+        let idx = imp.pinned_index.get() % list.len();
+        let (msg_id, ref preview) = list[idx];
+        imp.pinned_message_id.set(msg_id);
+        let title = if list.len() > 1 {
+            format!("{} ({}/{})", gettext("Pinned Message"), idx + 1, list.len())
+        } else {
+            gettext("Pinned Message")
+        };
+        imp.pinned_title_label.set_label(&title);
+        imp.pinned_label.set_label(preview);
+        imp.pinned_revealer.set_reveal_child(true);
+    }
+
     fn fetch_pinned_message(&self, chat: &model::Chat) {
         let imp = self.imp();
         imp.pinned_message_id.set(0);
+        imp.pinned_messages.borrow_mut().clear();
+        imp.pinned_index.set(0);
         imp.pinned_revealer.set_reveal_child(false);
         let chat_id = chat.id();
         let client_id = chat.session_().client_().id();
@@ -1052,41 +1434,44 @@ impl ChatHistory {
                     None,
                     0,
                     0,
-                    1,
+                    10,
                     Some(tdlib::enums::SearchMessagesFilter::Pinned),
                     client_id,
                 )
                 .await;
                 if let Ok(tdlib::enums::FoundChatMessages::FoundChatMessages(found)) = res {
-                    if let Some(msg) = found.messages.into_iter().next() {
-                        let msg_id = msg.id;
-                        let preview = match msg.content {
-                            tdlib::enums::MessageContent::MessageText(t) => t.text.text,
-                            tdlib::enums::MessageContent::MessagePhoto(p) => {
-                                if p.caption.text.is_empty() {
-                                    gettext("Photo")
-                                } else {
-                                    p.caption.text
+                    let entries: Vec<(i64, String)> = found
+                        .messages
+                        .into_iter()
+                        .map(|msg| {
+                            let preview = match msg.content {
+                                tdlib::enums::MessageContent::MessageText(t) => t.text.text,
+                                tdlib::enums::MessageContent::MessagePhoto(p) => {
+                                    if p.caption.text.is_empty() {
+                                        gettext("Photo")
+                                    } else {
+                                        p.caption.text
+                                    }
                                 }
-                            }
-                            tdlib::enums::MessageContent::MessageVideo(v) => {
-                                if v.caption.text.is_empty() {
-                                    gettext("Video")
-                                } else {
-                                    v.caption.text
+                                tdlib::enums::MessageContent::MessageVideo(v) => {
+                                    if v.caption.text.is_empty() {
+                                        gettext("Video")
+                                    } else {
+                                        v.caption.text
+                                    }
                                 }
-                            }
-                            tdlib::enums::MessageContent::MessageDocument(d) => {
-                                d.document.file_name
-                            }
-                            _ => gettext("Pinned message"),
-                        };
-                        let one_line = preview.replace('\n', " ");
-                        let imp = obj.imp();
-                        imp.pinned_message_id.set(msg_id);
-                        imp.pinned_label.set_label(&one_line);
-                        imp.pinned_revealer.set_reveal_child(true);
-                    }
+                                tdlib::enums::MessageContent::MessageDocument(d) => {
+                                    d.document.file_name
+                                }
+                                _ => gettext("Pinned message"),
+                            };
+                            (msg.id, preview.replace('\n', " "))
+                        })
+                        .collect();
+                    let imp = obj.imp();
+                    imp.pinned_messages.replace(entries);
+                    imp.pinned_index.set(0);
+                    obj.update_pinned_banner();
                 }
             }
         ));
@@ -1218,4 +1603,16 @@ where
             }
         }
     ));
+}
+
+fn refresh_message_rows_recursive(widget: &gtk::Widget) {
+    if let Some(row) = widget.downcast_ref::<ui::MessageRow>() {
+        row.refresh_row_state();
+        return;
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        refresh_message_rows_recursive(&c);
+        child = c.next_sibling();
+    }
 }

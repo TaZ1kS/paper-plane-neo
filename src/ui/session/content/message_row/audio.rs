@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
@@ -26,6 +27,10 @@ mod imp {
         pub(super) title_label: RefCell<Option<gtk::Label>>,
         pub(super) subtitle_label: RefCell<Option<gtk::Label>>,
         pub(super) progress: RefCell<Option<gtk::ProgressBar>>,
+        pub(super) waveform_area: RefCell<Option<gtk::DrawingArea>>,
+        pub(super) waveform_bars: RefCell<Vec<f32>>,
+        pub(super) waveform_progress: Cell<f64>,
+        pub(super) is_voice: Cell<bool>,
         pub(super) media_file: RefCell<Option<gtk::MediaFile>>,
         pub(super) tick_source: RefCell<Option<glib::SourceId>>,
         pub(super) is_downloading: RefCell<bool>,
@@ -103,6 +108,51 @@ mod imp {
             let progress = gtk::ProgressBar::builder().hexpand(true).build();
             progress.add_css_class("audio-progress");
 
+            let waveform_area = gtk::DrawingArea::builder()
+                .content_height(28)
+                .hexpand(true)
+                .visible(false)
+                .build();
+            waveform_area.set_draw_func(clone!(
+                #[weak]
+                obj,
+                move |_, cr, width, height| {
+                    let imp = obj.imp();
+                    let bars = imp.waveform_bars.borrow();
+                    let count = bars.len();
+                    if count == 0 || width <= 0 || height <= 0 {
+                        return;
+                    }
+                    let progress = imp.waveform_progress.get().clamp(0.0, 1.0);
+                    let w = width as f64;
+                    let h = height as f64;
+                    let slot = w / count as f64;
+                    let bar_w = (slot * 0.62).clamp(2.0, 5.0);
+                    let played_count = progress * count as f64;
+
+                    for (i, &amp) in bars.iter().enumerate() {
+                        let bh = (h * amp as f64).clamp(4.0, h - 2.0);
+                        let x = i as f64 * slot + (slot - bar_w) * 0.5;
+                        let y = (h - bh) * 0.5;
+                        let r = (bar_w * 0.5).min(bh * 0.5);
+
+                        if (i as f64) < played_count {
+                            cr.set_source_rgba(0.21, 0.52, 0.89, 1.0);
+                        } else {
+                            cr.set_source_rgba(0.55, 0.58, 0.64, 0.42);
+                        }
+
+                        cr.new_sub_path();
+                        cr.arc(x + r, y + r, r, std::f64::consts::PI, 1.5 * std::f64::consts::PI);
+                        cr.arc(x + bar_w - r, y + r, r, 1.5 * std::f64::consts::PI, 0.0);
+                        cr.arc(x + bar_w - r, y + bh - r, r, 0.0, 0.5 * std::f64::consts::PI);
+                        cr.arc(x + r, y + bh - r, r, 0.5 * std::f64::consts::PI, std::f64::consts::PI);
+                        cr.close_path();
+                        let _ = cr.fill();
+                    }
+                }
+            ));
+
             let subtitle_label = gtk::Label::builder()
                 .xalign(0.0)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -111,6 +161,7 @@ mod imp {
             subtitle_label.add_css_class("dim-label");
 
             info_box.append(&title_label);
+            info_box.append(&waveform_area);
             info_box.append(&progress);
             info_box.append(&subtitle_label);
 
@@ -138,24 +189,52 @@ mod imp {
                 move |_, _, x, _| {
                     let w = progress.width().max(1) as f64;
                     let frac = (x / w).clamp(0.0, 1.0);
-                    let media_opt = obj.imp().media_file.borrow().clone();
-                    if let Some(media) = media_opt {
-                        let dur = media.duration();
-                        if dur > 0 {
-                            haptics::trigger("button-pressed");
-                            media.seek((frac * dur as f64) as i64);
-                            progress.set_fraction(frac);
-                        }
-                    }
+                    obj.seek_to_fraction(frac, true);
                 }
             ));
             progress.add_controller(seek_click);
+
+            // Tap or drag/scrub waveform to seek.
+            let wf_click = gtk::GestureClick::builder().button(1).build();
+            wf_click.connect_released(clone!(
+                #[weak]
+                obj,
+                #[weak]
+                waveform_area,
+                move |_, _, x, _| {
+                    let w = waveform_area.width().max(1) as f64;
+                    let frac = (x / w).clamp(0.0, 1.0);
+                    obj.seek_to_fraction(frac, true);
+                }
+            ));
+            waveform_area.add_controller(wf_click);
+
+            let wf_start_x = std::rc::Rc::new(Cell::new(0.0_f64));
+            let wf_drag = gtk::GestureDrag::builder().button(1).build();
+            let wf_start_x_begin = wf_start_x.clone();
+            wf_drag.connect_drag_begin(move |_, start_x, _| {
+                wf_start_x_begin.set(start_x);
+            });
+            wf_drag.connect_drag_update(clone!(
+                #[weak]
+                obj,
+                #[weak]
+                waveform_area,
+                move |_, offset_x, _| {
+                    let w = waveform_area.width().max(1) as f64;
+                    let x = wf_start_x.get() + offset_x;
+                    let frac = (x / w).clamp(0.0, 1.0);
+                    obj.seek_to_fraction(frac, false);
+                }
+            ));
+            waveform_area.add_controller(wf_drag);
 
             self.bubble.replace(Some(bubble));
             self.play_button.replace(Some(play_button));
             self.title_label.replace(Some(title_label));
             self.subtitle_label.replace(Some(subtitle_label));
             self.progress.replace(Some(progress));
+            self.waveform_area.replace(Some(waveform_area));
         }
 
         fn dispose(&self) {
@@ -215,9 +294,45 @@ impl ui::MessageBaseExt for MessageAudio {
 }
 
 impl MessageAudio {
+    fn seek_to_fraction(&self, frac: f64, haptic: bool) {
+        let imp = self.imp();
+        let media_opt = imp.media_file.borrow().clone();
+        if let Some(media) = media_opt {
+            let dur = media.duration();
+            if dur > 0 {
+                if haptic {
+                    haptics::trigger("button-pressed");
+                }
+                media.seek((frac * dur as f64) as i64);
+                self.set_visual_progress(frac);
+            }
+        }
+    }
+
+    fn set_visual_progress(&self, frac: f64) {
+        let imp = self.imp();
+        let clamped = frac.clamp(0.0, 1.0);
+        if let Some(bar) = imp.progress.borrow().as_ref() {
+            bar.set_fraction(clamped);
+        }
+        imp.waveform_progress.set(clamped);
+        if let Some(area) = imp.waveform_area.borrow().as_ref() {
+            if area.is_visible() {
+                area.queue_draw();
+            }
+        }
+    }
+
     fn extract_audio_info(
         content: &tdlib::enums::MessageContent,
-    ) -> Option<(String, String, i32, tdlib::types::File, tdlib::types::FormattedText)> {
+    ) -> Option<(
+        String,
+        String,
+        i32,
+        tdlib::types::File,
+        tdlib::types::FormattedText,
+        Option<String>,
+    )> {
         match content {
             tdlib::enums::MessageContent::MessageVoiceNote(v) => Some((
                 gettext("Voice message"),
@@ -225,6 +340,7 @@ impl MessageAudio {
                 v.voice_note.duration,
                 v.voice_note.voice.clone(),
                 v.caption.clone(),
+                Some(v.voice_note.waveform.clone()),
             )),
             tdlib::enums::MessageContent::MessageAudio(a) => {
                 let title = if !a.audio.title.is_empty() {
@@ -249,6 +365,7 @@ impl MessageAudio {
                     a.audio.duration,
                     a.audio.audio.clone(),
                     a.caption.clone(),
+                    None,
                 ))
             }
             _ => None,
@@ -257,9 +374,28 @@ impl MessageAudio {
 
     fn update_audio(&self, message: &model::Message) {
         let imp = self.imp();
-        let Some((title, subtitle, _dur, file, caption)) = Self::extract_audio_info(&message.content().0) else {
+        let Some((title, subtitle, _dur, file, caption, waveform)) =
+            Self::extract_audio_info(&message.content().0)
+        else {
             return;
         };
+
+        let is_voice = waveform.is_some();
+        imp.is_voice.set(is_voice);
+        if let Some(wf) = waveform {
+            imp.waveform_bars.replace(decode_tdlib_waveform(&wf));
+        } else {
+            imp.waveform_bars.borrow_mut().clear();
+        }
+        if let Some(area) = imp.waveform_area.borrow().as_ref() {
+            area.set_visible(is_voice);
+            if is_voice {
+                area.queue_draw();
+            }
+        }
+        if let Some(bar) = imp.progress.borrow().as_ref() {
+            bar.set_visible(!is_voice);
+        }
 
         if let Some(bubble) = imp.bubble.borrow().as_ref() {
             bubble.set_label(utils::parse_formatted_text(caption));
@@ -303,9 +439,7 @@ impl MessageAudio {
         if let Some(media) = imp.media_file.borrow_mut().take() {
             media.set_playing(false);
         }
-        if let Some(bar) = imp.progress.borrow().as_ref() {
-            bar.set_fraction(0.0);
-        }
+        self.set_visual_progress(0.0);
     }
 
     fn on_play_clicked(&self) {
@@ -314,7 +448,7 @@ impl MessageAudio {
         let Some(message) = imp.message.upgrade() else {
             return;
         };
-        let Some((_title, _subtitle, _dur, file, _caption)) =
+        let Some((_title, _subtitle, _dur, file, _caption, _waveform)) =
             Self::extract_audio_info(&message.content().0)
         else {
             return;
@@ -362,9 +496,7 @@ impl MessageAudio {
                 move |updated| {
                     let size = updated.size.max(updated.expected_size).max(1) as f64;
                     let frac = (updated.local.downloaded_size as f64 / size).clamp(0.0, 1.0);
-                    if let Some(bar) = obj.imp().progress.borrow().as_ref() {
-                        bar.set_fraction(frac);
-                    }
+                    obj.set_visual_progress(frac);
                     if utils::is_valid_local_file(&updated) {
                         *obj.imp().is_downloading.borrow_mut() = false;
                         obj.start_playback(&updated.local.path);
@@ -410,9 +542,7 @@ impl MessageAudio {
                     let dur = media.duration();
                     if dur > 0 {
                         let frac = (media.timestamp() as f64 / dur as f64).clamp(0.0, 1.0);
-                        if let Some(bar) = obj.imp().progress.borrow().as_ref() {
-                            bar.set_fraction(frac);
-                        }
+                        obj.set_visual_progress(frac);
                     }
                     glib::ControlFlow::Continue
                 }
@@ -425,4 +555,47 @@ impl MessageAudio {
             btn.set_icon_name("media-playback-pause-symbolic");
         }
     }
+}
+
+fn decode_tdlib_waveform(encoded: &str) -> Vec<f32> {
+    const TARGET_BARS: usize = 32;
+    let fallback = || -> Vec<f32> {
+        (0..TARGET_BARS)
+            .map(|i| {
+                let t = i as f32 / TARGET_BARS as f32;
+                (0.28 + 0.42 * (t * std::f32::consts::PI * 3.0).sin().abs()).clamp(0.15, 1.0)
+            })
+            .collect()
+    };
+
+    if encoded.is_empty() {
+        return fallback();
+    }
+    let bytes = glib::base64_decode(encoded);
+    let total_bits = bytes.len() * 8;
+    let sample_count = total_bits / 5;
+    if sample_count == 0 {
+        return fallback();
+    }
+
+    let mut samples = Vec::with_capacity(sample_count);
+    for i in 0..sample_count {
+        let bit_pos = i * 5;
+        let byte_idx = bit_pos / 8;
+        let bit_off = bit_pos % 8;
+        let mut val = (bytes[byte_idx] >> bit_off) as u32;
+        if bit_off > 3 && byte_idx + 1 < bytes.len() {
+            val |= (bytes[byte_idx + 1] as u32) << (8 - bit_off);
+        }
+        samples.push((val & 0x1f) as f32 / 31.0);
+    }
+
+    let mut out = Vec::with_capacity(TARGET_BARS);
+    for i in 0..TARGET_BARS {
+        let start = i * samples.len() / TARGET_BARS;
+        let end = ((i + 1) * samples.len() / TARGET_BARS).max(start + 1).min(samples.len());
+        let avg: f32 = samples[start..end].iter().sum::<f32>() / (end - start) as f32;
+        out.push((0.15 + avg * 0.85).clamp(0.15, 1.0));
+    }
+    out
 }

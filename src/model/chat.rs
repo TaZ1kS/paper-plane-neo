@@ -93,6 +93,8 @@ mod imp {
         #[property(get)]
         pub(super) avatar: RefCell<Option<model::Avatar>>,
         #[property(get)]
+        pub(super) last_read_inbox_message_id: Cell<MessageId>,
+        #[property(get)]
         pub(super) last_read_outbox_message_id: Cell<MessageId>,
         #[property(get)]
         pub(super) is_marked_as_unread: Cell<bool>,
@@ -129,6 +131,7 @@ mod imp {
                     Signal::builder("deleted-message")
                         .param_types([model::Message::static_type()])
                         .build(),
+                    Signal::builder("pinned-changed").build(),
                 ]
             })
         }
@@ -176,6 +179,8 @@ impl Chat {
             .replace(td_chat.block_list.map(model::BoxedBlockList));
         imp.title.replace(td_chat.title);
         imp.avatar.replace(td_chat.photo.map(model::Avatar::from));
+        imp.last_read_inbox_message_id
+            .set(td_chat.last_read_inbox_message_id);
         imp.last_read_outbox_message_id
             .set(td_chat.last_read_outbox_message_id);
         imp.is_marked_as_unread.set(td_chat.is_marked_as_unread);
@@ -229,7 +234,10 @@ impl Chat {
                 self.set_permissions(model::BoxedChatPermissions(update.permissions))
             }
             ChatPhoto(update) => self.set_avatar(update.photo.map(Into::into)),
-            ChatReadInbox(update) => self.set_unread_count(update.unread_count),
+            ChatReadInbox(update) => {
+                self.set_last_read_inbox_message_id(update.last_read_inbox_message_id);
+                self.set_unread_count(update.unread_count);
+            }
             ChatReadOutbox(update) => {
                 self.set_last_read_outbox_message_id(update.last_read_outbox_message_id);
             }
@@ -263,6 +271,12 @@ impl Chat {
                 if let Some(message) = self.message(data.message_id) {
                     message.handle_update(update);
                 }
+            }
+            MessageIsPinned(ref data) => {
+                if let Some(message) = self.message(data.message_id) {
+                    message.handle_update(update);
+                }
+                self.emit_by_name::<()>("pinned-changed", &[]);
             }
             MessageInteractionInfo(ref data) => {
                 if let Some(message) = self.message(data.message_id) {
@@ -332,6 +346,14 @@ impl Chat {
         }
         self.imp().avatar.replace(avatar);
         self.notify_avatar();
+    }
+
+    fn set_last_read_inbox_message_id(&self, id: MessageId) {
+        if self.last_read_inbox_message_id() == id {
+            return;
+        }
+        self.imp().last_read_inbox_message_id.set(id);
+        self.notify_last_read_inbox_message_id();
     }
 
     fn set_last_read_outbox_message_id(&self, id: MessageId) {
@@ -427,6 +449,17 @@ impl Chat {
             let obj = values[0].get().unwrap();
             let message = values[1].get().unwrap();
             f(obj, message);
+            None
+        })
+    }
+
+    pub(crate) fn connect_pinned_changed<F: Fn(&Self) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("pinned-changed", true, move |values| {
+            let obj = values[0].get().unwrap();
+            f(obj);
             None
         })
     }

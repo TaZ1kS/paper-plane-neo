@@ -135,6 +135,18 @@ impl ClientManager {
         self.imp().0.borrow().values().next().cloned()
     }
 
+    pub(crate) fn session_by_client_id(
+        &self,
+        client_id: ClientId,
+    ) -> Option<model::ClientStateSession> {
+        self.imp()
+            .0
+            .borrow()
+            .get(&client_id)
+            .and_then(|c| c.state())
+            .and_downcast::<model::ClientStateSession>()
+    }
+
     pub(crate) fn client_by_directory_base_name(
         &self,
         directory_base_name: &str,

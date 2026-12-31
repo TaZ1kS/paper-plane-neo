@@ -98,6 +98,15 @@ mod imp {
             klass.install_action("message-row.forward", None, move |widget, _, _| {
                 widget.show_forward_dialog()
             });
+            klass.install_action("message-row.select", None, move |widget, _, _| {
+                widget.enter_selection()
+            });
+            klass.install_action("message-row.pin", None, move |widget, _, _| {
+                widget.toggle_pin(true)
+            });
+            klass.install_action("message-row.unpin", None, move |widget, _, _| {
+                widget.toggle_pin(false)
+            });
             klass.install_action(
                 "message-row.react",
                 Some(glib::VariantTy::STRING),
@@ -173,6 +182,11 @@ mod imp {
     }
 
     impl WidgetImpl for Row {
+        fn map(&self) {
+            self.parent_map();
+            self.obj().refresh_row_state();
+        }
+
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let offset = self.swipe_offset_x.get();
             if offset.abs() > 0.5 {
@@ -224,8 +238,26 @@ impl Row {
 
     #[template_callback]
     fn on_released(&self, n_press: i32, _x: f64, _y: f64) {
+        if n_press == 1 {
+            if let (Ok(message), Some(history)) = (
+                self.message().downcast::<model::Message>(),
+                self.ancestor(ui::ChatHistory::static_type())
+                    .and_downcast::<ui::ChatHistory>(),
+            ) {
+                if history.is_selection_mode() {
+                    haptics::trigger("button-pressed");
+                    let selected = history.toggle_message_selection(message.id());
+                    if selected {
+                        self.add_css_class("selected-message");
+                    } else {
+                        self.remove_css_class("selected-message");
+                    }
+                    return;
+                }
+            }
+        }
         if n_press == 2 {
-            let settings = gio::Settings::new(crate::config::APP_ID);
+            let settings = utils::app_settings();
             if !settings.boolean("double-tap-react") {
                 return;
             }
@@ -238,9 +270,7 @@ impl Row {
 
     #[template_callback]
     fn on_drag_update(&self, offset_x: f64, offset_y: f64) {
-        if !self.can_reply_to_message()
-            || !gio::Settings::new(crate::config::APP_ID).boolean("swipe-to-reply")
-        {
+        if !self.can_reply_to_message() || !utils::app_settings().boolean("swipe-to-reply") {
             return;
         }
         let imp = self.imp();
@@ -273,7 +303,7 @@ impl Row {
         self.animate_swipe_snap_back();
         if triggered
             && self.can_reply_to_message()
-            && gio::Settings::new(crate::config::APP_ID).boolean("swipe-to-reply")
+            && utils::app_settings().boolean("swipe-to-reply")
         {
             self.reply();
         }
@@ -346,14 +376,7 @@ impl Row {
         if !text.is_empty() {
             self.clipboard().set_text(&text);
             haptics::trigger("button-pressed");
-            if let Some(overlay) = self
-                .root()
-                .and_then(|r| r.upcast::<gtk::Widget>().downcast::<ui::Window>().ok())
-                .and_then(|w| w.content())
-                .and_then(|c| c.downcast::<adw::ToastOverlay>().ok())
-            {
-                overlay.add_toast(adw::Toast::new(&gettext("Copied to clipboard")));
-            }
+            utils::show_toast(self, gettext("Copied to clipboard"));
         }
     }
 
@@ -424,73 +447,98 @@ impl Row {
             return;
         };
         let session = message.chat_().session_();
-        let chat_list = session.main_chat_list();
+        ui::ChatHistory::show_forward_messages_dialog(
+            &window,
+            &session,
+            message.chat_().id(),
+            vec![message.id()],
+        );
+    }
 
-        let dialog = adw::Dialog::builder()
-            .title(gettext("Forward Message"))
-            .content_width(340)
-            .content_height(460)
-            .build();
+    fn enter_selection(&self) {
+        if let (Ok(message), Some(history)) = (
+            self.message().downcast::<model::Message>(),
+            self.ancestor(ui::ChatHistory::static_type())
+                .and_downcast::<ui::ChatHistory>(),
+        ) {
+            haptics::trigger("button-pressed");
+            history.enter_selection_mode(message.id());
+        }
+    }
 
-        let toolbar_view = adw::ToolbarView::new();
-        toolbar_view.add_top_bar(&adw::HeaderBar::new());
-
-        let scrolled = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vexpand(true)
-            .build();
-        let list_box = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .build();
-        list_box.add_css_class("boxed-list");
-        scrolled.set_child(Some(&list_box));
-        toolbar_view.set_content(Some(&scrolled));
-        dialog.set_child(Some(&toolbar_view));
-
-        let from_chat_id = message.chat_().id();
+    fn toggle_pin(&self, pin: bool) {
+        let Ok(message) = self.message().downcast::<model::Message>() else {
+            return;
+        };
+        let chat_id = message.chat_().id();
         let message_id = message.id();
-        let client_id = session.client_().id();
-
-        for i in 0..chat_list.n_items().min(80) {
-            let Some(item) = chat_list.item(i).and_downcast::<model::ChatListItem>() else {
-                continue;
-            };
-            let Some(target_chat) = item.chat() else {
-                continue;
-            };
-            let target_chat_id = target_chat.id();
-            let row = adw::ActionRow::builder()
-                .title(target_chat.title())
-                .activatable(true)
-                .build();
-            row.connect_activated(clone!(
-                #[weak]
-                dialog,
-                move |_| {
-                    haptics::trigger("button-pressed");
-                    utils::spawn(async move {
-                        if let Err(e) = tdlib::functions::forward_messages(
-                            target_chat_id,
-                            None,
-                            from_chat_id,
-                            vec![message_id],
-                            None,
-                            false,
-                            false,
-                            client_id,
-                        )
+        let client_id = message.chat_().session_().client_().id();
+        haptics::trigger("button-pressed");
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                let res = if pin {
+                    tdlib::functions::pin_chat_message(chat_id, message_id, false, false, client_id)
                         .await
-                        {
-                            log::warn!("Failed to forward message: {:?}", e);
-                        }
-                    });
-                    dialog.close();
+                } else {
+                    tdlib::functions::unpin_chat_message(chat_id, message_id, client_id).await
+                };
+                match res {
+                    Ok(_) => utils::show_toast(
+                        &obj,
+                        if pin {
+                            gettext("Message pinned")
+                        } else {
+                            gettext("Message unpinned")
+                        },
+                    ),
+                    Err(e) => utils::show_toast(&obj, e.message),
                 }
-            ));
-            list_box.append(&row);
+            }
+        ));
+    }
+
+    pub(crate) fn refresh_row_state(&self) {
+        let Some(msg_obj) = self.imp().message.borrow().clone() else {
+            return;
+        };
+        let Some(msg) = msg_obj.downcast_ref::<model::Message>() else {
+            self.remove_css_class("grouped-continuation");
+            self.remove_css_class("album-continuation");
+            self.remove_css_class("selected-message");
+            return;
+        };
+        let Some(history) = self
+            .ancestor(ui::ChatHistory::static_type())
+            .and_downcast::<ui::ChatHistory>()
+        else {
+            return;
+        };
+
+        let grouped = history.is_grouped_with_previous(msg.id());
+        if grouped {
+            self.add_css_class("grouped-continuation");
+        } else {
+            self.remove_css_class("grouped-continuation");
+        }
+        if let Some(content) = self.imp().content.borrow().as_ref() {
+            if let Some(bubble) = find_message_bubble(content) {
+                bubble.set_grouped_continuation(grouped);
+            }
         }
 
-        dialog.present(Some(&window));
+        if history.is_same_album_as_previous(msg.id()) {
+            self.add_css_class("album-continuation");
+        } else {
+            self.remove_css_class("album-continuation");
+        }
+
+        if history.is_message_selected(msg.id()) {
+            self.add_css_class("selected-message");
+        } else {
+            self.remove_css_class("selected-message");
+        }
     }
 
     fn reply(&self) {
@@ -508,7 +556,9 @@ impl Row {
     }
 
     fn show_delete_dialog(&self, revoke: bool) {
-        let window: gtk::Window = self.root().and_then(|root| root.downcast().ok()).unwrap();
+        let Some(window) = self.root().and_then(|root| root.downcast::<gtk::Window>().ok()) else {
+            return;
+        };
 
         let message = if revoke {
             gettext("Do you want to delete this message for <b>everyone</b>?")
@@ -661,16 +711,6 @@ impl Row {
         self.update_content(message.clone());
 
         if let Some(msg) = message.downcast_ref::<model::Message>() {
-            let grouped = self
-                .ancestor(ui::ChatHistory::static_type())
-                .and_downcast::<ui::ChatHistory>()
-                .is_some_and(|h| h.is_grouped_with_previous(msg.id()));
-            if grouped {
-                self.add_css_class("grouped-continuation");
-            } else {
-                self.remove_css_class("grouped-continuation");
-            }
-
             let handler_id = msg.connect_content_notify(clone!(
                 #[weak(rename_to = obj)]
                 self,
@@ -683,6 +723,8 @@ impl Row {
         }
 
         imp.message.replace(Some(message));
+
+        self.refresh_row_state();
 
         // TODO: Update actions when needed (e.g. chat permissions change)
         self.update_actions();
@@ -723,6 +765,9 @@ impl Row {
             self.action_set_enabled("message-row.copy", has_text);
             self.action_set_enabled("message-row.select-text", has_text);
             self.action_set_enabled("message-row.forward", true);
+            self.action_set_enabled("message-row.select", true);
+            self.action_set_enabled("message-row.pin", !message.is_pinned());
+            self.action_set_enabled("message-row.unpin", message.is_pinned());
             self.action_set_enabled("message-row.react", true);
             self.action_set_enabled("message-row.delete", message.can_be_deleted_only_for_self());
             self.action_set_enabled(
@@ -733,6 +778,9 @@ impl Row {
             self.action_set_enabled("message-row.copy", false);
             self.action_set_enabled("message-row.select-text", false);
             self.action_set_enabled("message-row.forward", false);
+            self.action_set_enabled("message-row.select", false);
+            self.action_set_enabled("message-row.pin", false);
+            self.action_set_enabled("message-row.unpin", false);
             self.action_set_enabled("message-row.react", false);
             self.action_set_enabled("message-row.delete", false);
             self.action_set_enabled("message-row.revoke-delete", false);
@@ -834,6 +882,20 @@ impl Row {
             }
         }
     }
+}
+
+fn find_message_bubble(widget: &gtk::Widget) -> Option<ui::MessageBubble> {
+    if let Some(bubble) = widget.downcast_ref::<ui::MessageBubble>() {
+        return Some(bubble.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        if let Some(found) = find_message_bubble(&c) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
 }
 
 fn can_send_messages_in_chat(chat: &model::Chat) -> bool {

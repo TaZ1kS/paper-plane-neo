@@ -132,6 +132,11 @@ template $PaplPreferencesDialog : Adw.PreferencesDialog {
       Adw.SwitchRow notify_channel_row {
         title: _("Channels");
       }
+
+      Adw.SwitchRow background_mode_row {
+        title: _("Keep Running in Background");
+        subtitle: _("Stay connected for notifications when window is closed");
+      }
     }
 
     Adw.PreferencesGroup {

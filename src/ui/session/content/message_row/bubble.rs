@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::Hash;
@@ -5,10 +6,12 @@ use std::hash::Hasher;
 use std::sync::OnceLock;
 
 use adw::prelude::*;
+use gettextrs::gettext;
 use gtk::glib;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
+use crate::haptics;
 use crate::model;
 use crate::ui;
 use crate::utils;
@@ -32,6 +35,7 @@ mod imp {
     pub(crate) struct MessageBubble {
         pub(super) sender_color_class: RefCell<Option<String>>,
         pub(super) sender_binding: RefCell<Option<gtk::ExpressionWatch>>,
+        pub(super) has_sender_name: Cell<bool>,
         #[template_child]
         pub(super) box_: TemplateChild<gtk::Box>,
         #[template_child]
@@ -48,6 +52,8 @@ mod imp {
         pub(super) indicators: TemplateChild<ui::MessageIndicators>,
         #[template_child]
         pub(super) suffix_bin: TemplateChild<adw::Bin>,
+        #[template_child]
+        pub(super) inline_keyboard_bin: TemplateChild<adw::Bin>,
         #[template_child]
         pub(super) reactions_bin: TemplateChild<adw::Bin>,
     }
@@ -222,15 +228,175 @@ impl MessageBubble {
 
             self.update_sender_color(maybe_id);
 
+            imp.has_sender_name.set(true);
             imp.sender_label.set_visible(true);
         } else {
             if let Some(old_class) = imp.sender_color_class.take() {
                 imp.sender_label.remove_css_class(&old_class);
             }
 
+            imp.has_sender_name.set(false);
             imp.sender_label.set_label("");
             imp.sender_label.set_visible(false);
         }
+
+        // Populate interactive inline bot keyboard if attached.
+        self.update_inline_keyboard(message);
+    }
+
+    pub(crate) fn set_grouped_continuation(&self, grouped: bool) {
+        let imp = self.imp();
+        imp.sender_label
+            .set_visible(!grouped && imp.has_sender_name.get());
+    }
+
+    fn update_inline_keyboard(&self, message: &model::Message) {
+        let imp = self.imp();
+        let Some(model::BoxedReplyMarkup(tdlib::enums::ReplyMarkup::InlineKeyboard(kb))) =
+            message.reply_markup()
+        else {
+            imp.inline_keyboard_bin.set_child(gtk::Widget::NONE);
+            imp.inline_keyboard_bin.set_visible(false);
+            return;
+        };
+
+        if kb.rows.is_empty() {
+            imp.inline_keyboard_bin.set_child(gtk::Widget::NONE);
+            imp.inline_keyboard_bin.set_visible(false);
+            return;
+        }
+
+        let kb_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
+            .margin_top(6)
+            .build();
+
+        let chat_id = message.chat_().id();
+        let message_id = message.id();
+        let client_id = message.chat_().session_().client_().id();
+
+        for row_btns in kb.rows {
+            if row_btns.is_empty() {
+                continue;
+            }
+            let row_box = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .homogeneous(true)
+                .spacing(4)
+                .build();
+
+            for btn_def in row_btns {
+                let is_external = matches!(
+                    btn_def.r#type,
+                    tdlib::enums::InlineKeyboardButtonType::Url(_)
+                        | tdlib::enums::InlineKeyboardButtonType::WebApp(_)
+                        | tdlib::enums::InlineKeyboardButtonType::LoginUrl(_)
+                );
+                let text = if is_external {
+                    format!("{} ↗", btn_def.text)
+                } else {
+                    btn_def.text
+                };
+                let label = gtk::Label::builder()
+                    .label(&text)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .build();
+                let btn = gtk::Button::builder()
+                    .child(&label)
+                    .hexpand(true)
+                    .build();
+                btn.add_css_class("inline-kb-button");
+
+                let btn_type = btn_def.r#type;
+                let btn_weak = btn.downgrade();
+                btn.connect_clicked(move |_| {
+                    haptics::trigger("button-pressed");
+                    let Some(btn) = btn_weak.upgrade() else {
+                        return;
+                    };
+                    match &btn_type {
+                        tdlib::enums::InlineKeyboardButtonType::Url(u) => {
+                            open_url_or_telegram_link(&btn, &u.url);
+                        }
+                        tdlib::enums::InlineKeyboardButtonType::WebApp(w) => {
+                            open_url_or_telegram_link(&btn, &w.url);
+                        }
+                        tdlib::enums::InlineKeyboardButtonType::LoginUrl(l) => {
+                            open_url_or_telegram_link(&btn, &l.url);
+                        }
+                        tdlib::enums::InlineKeyboardButtonType::CopyText(ct) => {
+                            btn.clipboard().set_text(&ct.text);
+                            utils::show_toast(&btn, gettext("Copied to clipboard"));
+                        }
+                        tdlib::enums::InlineKeyboardButtonType::User(u) => {
+                            if let Some(session) = btn
+                                .ancestor(ui::Session::static_type())
+                                .and_downcast::<ui::Session>()
+                            {
+                                session.select_chat(u.user_id);
+                            }
+                        }
+                        tdlib::enums::InlineKeyboardButtonType::Callback(cb) => {
+                            let data = cb.data.clone();
+                            let btn_async = btn.downgrade();
+                            btn.set_sensitive(false);
+                            utils::spawn(async move {
+                                let res = tdlib::functions::get_callback_query_answer(
+                                    chat_id,
+                                    message_id,
+                                    tdlib::enums::CallbackQueryPayload::Data(
+                                        tdlib::types::CallbackQueryPayloadData { data },
+                                    ),
+                                    client_id,
+                                )
+                                .await;
+                                let Some(btn) = btn_async.upgrade() else {
+                                    return;
+                                };
+                                btn.set_sensitive(true);
+                                match res {
+                                    Ok(tdlib::enums::CallbackQueryAnswer::CallbackQueryAnswer(
+                                        ans,
+                                    )) => {
+                                        if ans.show_alert && !ans.text.is_empty() {
+                                            if let Some(win) =
+                                                btn.root().and_downcast::<gtk::Window>()
+                                            {
+                                                let dlg = adw::AlertDialog::builder()
+                                                    .body(&ans.text)
+                                                    .build();
+                                                dlg.add_response("ok", &gettext("OK"));
+                                                dlg.set_default_response(Some("ok"));
+                                                dlg.present(Some(&win));
+                                            }
+                                        } else if !ans.text.is_empty() {
+                                            utils::show_toast(&btn, ans.text);
+                                        }
+                                        if !ans.url.is_empty() {
+                                            open_url_or_telegram_link(&btn, &ans.url);
+                                        }
+                                    }
+                                    Err(e) => {
+                                        log::warn!("Callback query failed: {e:?}");
+                                        utils::show_toast(&btn, e.message);
+                                    }
+                                }
+                            });
+                        }
+                        _ => {
+                            utils::show_toast(&btn, gettext("Unsupported bot button"));
+                        }
+                    }
+                });
+
+                row_box.append(&btn);
+            }
+            kb_box.append(&row_box);
+        }
+
+        imp.inline_keyboard_bin.set_child(Some(&kb_box));
+        imp.inline_keyboard_bin.set_visible(true);
     }
 
     pub(crate) fn update_from_sponsored_message(
@@ -254,6 +420,9 @@ impl MessageBubble {
 
         self.update_sender_color(Some(label_hash));
 
+        imp.has_sender_name.set(true);
+        imp.inline_keyboard_bin.set_child(gtk::Widget::NONE);
+        imp.inline_keyboard_bin.set_visible(false);
         imp.sender_label.set_visible(true);
     }
 
@@ -322,4 +491,17 @@ fn hash_label(label: &str) -> i64 {
     let mut hasher = DefaultHasher::new();
     label.hash(&mut hasher);
     hasher.finish() as i64
+}
+
+fn open_url_or_telegram_link(widget: &impl IsA<gtk::Widget>, url: &str) {
+    if let Some(session) = widget
+        .ancestor(ui::Session::static_type())
+        .and_downcast::<ui::Session>()
+    {
+        if session.open_telegram_link(url) {
+            return;
+        }
+    }
+    let win = widget.root().and_downcast::<gtk::Window>();
+    gtk::UriLauncher::new(url).launch(win.as_ref(), gtk::gio::Cancellable::NONE, |_| {});
 }

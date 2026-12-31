@@ -76,6 +76,12 @@ mod imp {
         pub(super) forward_info: OnceCell<Option<model::MessageForwardInfo>>,
         #[property(get, set, construct_only)]
         pub(super) reply_to: OnceCell<Option<model::BoxedMessageReplyTo>>,
+        #[property(get, set, construct_only)]
+        pub(super) media_album_id: OnceCell<i64>,
+        #[property(get)]
+        pub(super) is_pinned: Cell<bool>,
+        #[property(get)]
+        pub(super) reply_markup: RefCell<Option<model::BoxedReplyMarkup>>,
         #[property(get)]
         pub(super) content: RefCell<model::BoxedMessageContent>,
         #[property(get)]
@@ -141,6 +147,7 @@ impl Message {
                 "reply-to",
                 td_message.reply_to.map(model::BoxedMessageReplyTo),
             )
+            .property("media-album-id", td_message.media_album_id)
             .build();
 
         let imp = obj.imp();
@@ -148,6 +155,9 @@ impl Message {
         imp.content
             .replace(model::BoxedMessageContent(td_message.content));
         imp.is_edited.set(td_message.edit_date > 0);
+        imp.is_pinned.set(td_message.is_pinned);
+        imp.reply_markup
+            .replace(td_message.reply_markup.map(model::BoxedReplyMarkup));
 
         obj
     }
@@ -165,6 +175,7 @@ impl Message {
                 self.set_content(new_content);
             }
             MessageEdited(data) => self.set_is_edited(data.edit_date > 0),
+            MessageIsPinned(data) => self.set_is_pinned(data.is_pinned),
             MessageInteractionInfo(data) => self.interaction_info().update(data.interaction_info),
             _ => {}
         }
@@ -195,6 +206,14 @@ impl Message {
         }
         self.imp().is_edited.set(is_edited);
         self.notify_is_edited();
+    }
+
+    fn set_is_pinned(&self, is_pinned: bool) {
+        if self.is_pinned() == is_pinned {
+            return;
+        }
+        self.imp().is_pinned.set(is_pinned);
+        self.notify_is_pinned();
     }
 
     pub(crate) fn sender_name_expression(&self) -> gtk::Expression {
@@ -229,7 +248,7 @@ impl Message {
                         gtk::ConstantExpression::new(sender_name).upcast()
                     }
                 })
-                .unwrap_or_else(|| self.sender_display_name_expression())
+                .unwrap_or_else(|| self.sender_name_expression())
         } else {
             self.sender_name_expression()
         }
