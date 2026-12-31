@@ -174,15 +174,22 @@ impl Row {
     #[template_callback]
     fn on_released(&self, n_press: i32, _x: f64, _y: f64) {
         if n_press == 2 {
+            let settings = gio::Settings::new(crate::config::APP_ID);
+            if !settings.boolean("double-tap-react") {
+                return;
+            }
             if let Ok(message) = self.message().downcast::<model::Message>() {
-                reactions::toggle_emoji_reaction(&message, "❤️");
+                let emoji = settings.string("quick-reaction-emoji");
+                reactions::toggle_emoji_reaction(&message, emoji.as_str());
             }
         }
     }
 
     #[template_callback]
     fn on_drag_update(&self, offset_x: f64, offset_y: f64) {
-        if !self.can_reply_to_message() {
+        if !self.can_reply_to_message()
+            || !gio::Settings::new(crate::config::APP_ID).boolean("swipe-to-reply")
+        {
             return;
         }
         // Horizontal axis lock (leftward swipe-to-reply).
@@ -194,7 +201,10 @@ impl Row {
     #[template_callback]
     fn on_drag_end(&self, offset_x: f64, offset_y: f64) {
         self.set_margin_end(0);
-        if self.can_reply_to_message() && offset_x <= -56.0 && offset_x.abs() > offset_y.abs() * 1.5
+        if self.can_reply_to_message()
+            && gio::Settings::new(crate::config::APP_ID).boolean("swipe-to-reply")
+            && offset_x <= -56.0
+            && offset_x.abs() > offset_y.abs() * 1.5
         {
             haptics::trigger("button-pressed");
             self.reply();

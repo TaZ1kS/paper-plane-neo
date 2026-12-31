@@ -30,6 +30,7 @@ mod imp {
         pub(super) message_menu: OnceCell<gtk::PopoverMenu>,
         pub(super) is_auto_scrolling: Cell<bool>,
         pub(super) is_loading_messages: Cell<bool>,
+        pub(super) has_more_history: Cell<bool>,
         pub(super) sticky: Cell<bool>,
         pub(super) pending_scroll_offset_from_bottom: Cell<Option<f64>>,
         pub(super) viewed_message_ids: RefCell<HashSet<i64>>,
@@ -175,7 +176,7 @@ mod imp {
                         obj.set_sticky(at_bottom);
 
                         // Trigger loading older messages when scrolling near the top.
-                        if adj.value() > 300.0 || adj.upper() <= adj.page_size() {
+                        if adj.value() > 300.0 || !imp.has_more_history.get() {
                             return;
                         }
 
@@ -190,13 +191,14 @@ mod imp {
                                 #[weak]
                                 model,
                                 async move {
-                                    let res = model.load_older_messages(25).await;
+                                    let res = model.load_older_messages(30).await;
                                     let imp = obj.imp();
                                     imp.is_loading_messages.set(false);
 
                                     match res {
                                         Ok(true) => {}
                                         Ok(false) => {
+                                            imp.has_more_history.set(false);
                                             imp.pending_scroll_offset_from_bottom.set(None);
                                         }
                                         Err(model::ChatHistoryError::Tdlib(e)) => {
@@ -481,12 +483,25 @@ impl ChatHistory {
 
                     let scrollbar = imp.scrolled_window.vscrollbar();
                     scrollbar.set_visible(false);
+                    imp.has_more_history.set(true);
 
-                    // Load initial batch of recent messages (chronological: newest at bottom).
-                    match model.load_older_messages(30).await {
-                        Ok(_) => {}
-                        Err(e) => {
-                            log::warn!("Couldn't load initial history messages: {}", e);
+                    // TDLib often returns only 1 locally cached last_message on the first call,
+                    // so keep fetching until we have a full screen of messages or hit the start.
+                    for _ in 0..8 {
+                        match model.load_older_messages(30).await {
+                            Ok(true) => {
+                                if model.n_items() >= 35 {
+                                    break;
+                                }
+                            }
+                            Ok(false) => {
+                                obj.imp().has_more_history.set(false);
+                                break;
+                            }
+                            Err(e) => {
+                                log::warn!("Couldn't load initial history messages: {}", e);
+                                break;
+                            }
                         }
                     }
 
@@ -502,10 +517,22 @@ impl ChatHistory {
                             }
                         }
                     ));
+                    glib::timeout_add_local_once(
+                        std::time::Duration::from_millis(120),
+                        clone!(
+                            #[weak]
+                            obj,
+                            move || {
+                                if obj.sticky() {
+                                    obj.scroll_down();
+                                }
+                            }
+                        ),
+                    );
 
                     scrollbar.set_visible(true);
 
-                    imp.is_loading_messages.set(false);
+                    obj.imp().is_loading_messages.set(false);
 
                     obj.view_messages();
                 }

@@ -45,6 +45,7 @@ mod imp {
                 .expect("Window already set.");
 
             obj.main_window().present();
+            obj.bind_appearance_settings();
         }
 
         fn startup(&self) {
@@ -162,6 +163,42 @@ impl Application {
     // Sets up keyboard shortcuts
     fn setup_accels(&self) {
         self.set_accels_for_action("app.quit", &["<primary>q"]);
+    }
+
+    fn bind_appearance_settings(&self) {
+        let window = self.main_window();
+        let settings = gio::Settings::new(config::APP_ID);
+
+        let apply = clone!(
+            #[weak]
+            window,
+            move |s: &gio::Settings| {
+                if s.boolean("oled-black") {
+                    window.add_css_class("oled-black");
+                } else {
+                    window.remove_css_class("oled-black");
+                }
+                if s.boolean("compact-mode") {
+                    window.add_css_class("compact-mobile");
+                } else {
+                    window.remove_css_class("compact-mobile");
+                }
+                window.remove_css_class("font-small");
+                window.remove_css_class("font-large");
+                match s.string("font-scale").as_str() {
+                    "small" => window.add_css_class("font-small"),
+                    "large" => window.add_css_class("font-large"),
+                    _ => {}
+                }
+            }
+        );
+
+        apply(&settings);
+        settings.connect_changed(None, move |s, key| {
+            if matches!(key, "oled-black" | "compact-mode" | "font-scale") {
+                apply(s);
+            }
+        });
     }
 
     fn load_color_scheme(&self) {

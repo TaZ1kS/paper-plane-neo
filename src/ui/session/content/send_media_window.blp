@@ -3,9 +3,10 @@ using Adw 1;
 
 template $PaplSendMediaWindow : Adw.Window {
   default-width: 500;
-  default-height: 500;
+  default-height: 520;
+  width-request: 300;
   modal: true;
-  title: _("Send Image");
+  title: _("Send Media");
 
   EventControllerKey {
     key-pressed => $on_key_pressed() swapped;
@@ -16,9 +17,52 @@ template $PaplSendMediaWindow : Adw.Window {
      Adw.ToolbarView {
 
       [top]
-      HeaderBar {}
+      Adw.HeaderBar {
+        [start]
+        Button add_file_button {
+          styles ["flat"]
 
-      Picture picture {}
+          action-name: "send-media-window.add-file";
+          tooltip-text: _("Add File");
+
+          Adw.ButtonContent {
+            icon-name: "list-add-symbolic";
+            label: _("Add File");
+          }
+        }
+      }
+
+      Stack preview_stack {
+        StackPage {
+          name: "image";
+          child: Picture picture {
+            can-shrink: true;
+            content-fit: contain;
+            vexpand: true;
+          };
+        }
+
+        StackPage {
+          name: "list";
+          child: ScrolledWindow {
+            hscrollbar-policy: never;
+            vexpand: true;
+
+            child: Adw.Clamp {
+              maximum-size: 600;
+              margin-start: 12;
+              margin-end: 12;
+              margin-top: 12;
+              margin-bottom: 12;
+
+              child: ListBox files_list_box {
+                selection-mode: none;
+                styles ["boxed-list"]
+              };
+            };
+          };
+        }
+      }
 
       [bottom]
       Adw.Clamp {
@@ -31,7 +75,7 @@ template $PaplSendMediaWindow : Adw.Window {
             placeholder-text: _("Caption");
           }
 
-          Adw.SplitButton {
+          Adw.SplitButton send_button {
             styles ["small-pill", "suggested-action"]
 
             action-name: "send-media-window.send-message";
@@ -49,5 +93,9 @@ menu more_options_menu {
   item {
     label: _("Send as _File");
     action: "send-media-window.send-as-file";
+  }
+  item {
+    label: _("_Add More Files…");
+    action: "send-media-window.add-file";
   }
 }

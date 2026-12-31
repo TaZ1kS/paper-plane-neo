@@ -4,6 +4,8 @@ use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 
+use crate::config;
+
 /// Set to true once we determine `org.sigxcpu.Feedback` (feedbackd) is absent,
 /// avoiding D-Bus overhead on desktop environments without mobile haptics.
 static HAPTICS_UNAVAILABLE: AtomicBool = AtomicBool::new(false);
@@ -12,6 +14,9 @@ static HAPTICS_UNAVAILABLE: AtomicBool = AtomicBool::new(false);
 /// Common event names: `"button-pressed"`, `"message-new-instant"`, `"window-close"`.
 pub(crate) fn trigger(event: &'static str) {
     if HAPTICS_UNAVAILABLE.load(Ordering::Relaxed) {
+        return;
+    }
+    if !gio::Settings::new(config::APP_ID).boolean("haptics-enabled") {
         return;
     }
 

@@ -22,9 +22,12 @@ mod imp {
     #[derive(Debug, Default)]
     pub(crate) struct MessageVideoNote {
         pub(super) message: glib::WeakRef<model::Message>,
-        pub(super) bubble: RefCell<Option<ui::MessageBubble>>,
+        pub(super) root_box: RefCell<Option<gtk::Box>>,
+        pub(super) sender_label: RefCell<Option<gtk::Label>>,
         pub(super) picture: RefCell<Option<gtk::Picture>>,
         pub(super) duration_label: RefCell<Option<gtk::Label>>,
+        pub(super) indicators: RefCell<Option<ui::MessageIndicators>>,
+        pub(super) reactions: RefCell<Option<ui::MessageReactions>>,
         pub(super) media_file: RefCell<Option<gtk::MediaFile>>,
     }
 
@@ -33,6 +36,11 @@ mod imp {
         const NAME: &'static str = "PaplMessageVideoNote";
         type Type = super::MessageVideoNote;
         type ParentType = ui::MessageBase;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.set_layout_manager_type::<gtk::BinLayout>();
+            klass.set_css_name("messagevideonote");
+        }
     }
 
     impl ObjectImpl for MessageVideoNote {
@@ -62,15 +70,24 @@ mod imp {
         fn constructed(&self) {
             self.parent_constructed();
             let obj = self.obj();
-            obj.set_layout_manager(Some(gtk::BinLayout::new()));
 
-            let bubble: ui::MessageBubble = glib::Object::new();
-            bubble.add_css_class("video-note");
+            let root_box = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(4)
+                .build();
+
+            let sender_label = gtk::Label::builder()
+                .xalign(0.0)
+                .halign(gtk::Align::Start)
+                .visible(false)
+                .build();
+            sender_label.add_css_class("caption-heading");
+            sender_label.add_css_class("video-note-sender");
 
             let overlay = gtk::Overlay::builder()
                 .width_request(VIDEO_NOTE_SIZE)
                 .height_request(VIDEO_NOTE_SIZE)
-                .halign(gtk::Align::Center)
+                .halign(gtk::Align::Start)
                 .build();
 
             let frame = gtk::Box::builder()
@@ -86,18 +103,26 @@ mod imp {
                 .width_request(VIDEO_NOTE_SIZE)
                 .height_request(VIDEO_NOTE_SIZE)
                 .build();
+            picture.add_css_class("video-note-circle");
             frame.append(&picture);
 
             let duration_label = gtk::Label::builder()
                 .halign(gtk::Align::Start)
                 .valign(gtk::Align::End)
-                .margin_start(12)
-                .margin_bottom(12)
+                .margin_start(10)
+                .margin_bottom(10)
                 .build();
             duration_label.add_css_class("osd-indicator");
 
+            let indicators: ui::MessageIndicators = glib::Object::new();
+            indicators.set_halign(gtk::Align::End);
+            indicators.set_valign(gtk::Align::End);
+            indicators.set_margin_end(10);
+            indicators.set_margin_bottom(10);
+
             overlay.set_child(Some(&frame));
             overlay.add_overlay(&duration_label);
+            overlay.add_overlay(&indicators);
 
             let click = gtk::GestureClick::new();
             click.connect_released(clone!(
@@ -109,20 +134,28 @@ mod imp {
             ));
             overlay.add_controller(click);
 
-            bubble.set_prefix(Some(overlay.upcast_ref()));
-            bubble.set_parent(&*obj);
+            let reactions = ui::MessageReactions::new();
+            reactions.set_visible(false);
 
-            self.bubble.replace(Some(bubble));
+            root_box.append(&sender_label);
+            root_box.append(&overlay);
+            root_box.append(&reactions);
+            root_box.set_parent(&*obj);
+
+            self.root_box.replace(Some(root_box));
+            self.sender_label.replace(Some(sender_label));
             self.picture.replace(Some(picture));
             self.duration_label.replace(Some(duration_label));
+            self.indicators.replace(Some(indicators));
+            self.reactions.replace(Some(reactions));
         }
 
         fn dispose(&self) {
             if let Some(media) = self.media_file.borrow_mut().take() {
                 media.set_playing(false);
             }
-            if let Some(bubble) = self.bubble.borrow_mut().take() {
-                bubble.unparent();
+            if let Some(root_box) = self.root_box.borrow_mut().take() {
+                root_box.unparent();
             }
         }
     }
@@ -148,9 +181,36 @@ impl ui::MessageBaseExt for MessageVideoNote {
             media.set_playing(false);
         }
 
-        if let Some(bubble) = imp.bubble.borrow().as_ref() {
-            bubble.update_from_message(message, false);
+        if let Some(indicators) = imp.indicators.borrow().as_ref() {
+            indicators.set_message(message.upcast_ref());
         }
+        if let Some(reactions) = imp.reactions.borrow().as_ref() {
+            reactions.update_from_message(message);
+        }
+
+        let show_sender = !message.is_outgoing()
+            && matches!(
+                message.chat_().chat_type(),
+                model::ChatType::BasicGroup(_)
+            )
+            || (!message.is_outgoing()
+                && matches!(
+                    message.chat_().chat_type(),
+                    model::ChatType::Supergroup(ref sg) if !sg.is_channel()
+                ));
+        if let Some(sender_label) = imp.sender_label.borrow().as_ref() {
+            if show_sender {
+                let name = match message.sender() {
+                    model::MessageSender::User(u) => crate::strings::user_display_name(&u, true),
+                    model::MessageSender::Chat(c) => c.title(),
+                };
+                sender_label.set_label(&name);
+                sender_label.set_visible(true);
+            } else {
+                sender_label.set_visible(false);
+            }
+        }
+
         imp.message.set(Some(message));
 
         if let tdlib::enums::MessageContent::MessageVideoNote(data) = message.content().0 {

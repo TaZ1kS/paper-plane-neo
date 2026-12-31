@@ -3,25 +3,115 @@ using Adw 1;
 
 template $PaplPreferencesDialog : Adw.PreferencesDialog {
   Adw.PreferencesPage {
+    title: _("General");
+    icon-name: "preferences-system-symbolic";
+
     Adw.PreferencesGroup {
-      title: _("Color Scheme");
+      title: _("Account");
 
-      Adw.ActionRow {
-        title: _("Follow System Colors");
-        activatable-widget: follow_system_colors_switch;
-
-        Switch follow_system_colors_switch {
-          valign: center;
-        }
+      Adw.ActionRow account_row {
+        title: _("Account");
       }
 
-      Adw.ActionRow {
-        title: _("Dark Theme");
-        activatable-widget: dark_theme_switch;
+      Adw.ActionRow active_sessions_row {
+        title: _("Active Sessions");
+        subtitle: _("View signed-in devices");
+        activatable: true;
+        activated => $on_active_sessions_activated() swapped;
 
-        Switch dark_theme_switch {
-          valign: center;
+        [suffix]
+        Image {
+          icon-name: "go-next-symbolic";
         }
+      }
+    }
+
+    Adw.PreferencesGroup {
+      title: _("Appearance");
+
+      Adw.SwitchRow follow_system_colors_row {
+        title: _("Follow System Colors");
+      }
+
+      Adw.SwitchRow dark_theme_row {
+        title: _("Dark Theme");
+      }
+
+      Adw.SwitchRow oled_black_row {
+        title: _("OLED Pure Black");
+        subtitle: _("True black background for OLED displays");
+      }
+
+      Adw.ComboRow font_scale_row {
+        title: _("Message Font Size");
+        model: StringList {
+          strings [_("Small"), _("Normal"), _("Large")]
+        };
+      }
+
+      Adw.SwitchRow compact_mode_row {
+        title: _("Compact Mobile Layout");
+        subtitle: _("Tighter padding to fit more messages");
+      }
+
+      Adw.SwitchRow animated_background_row {
+        title: _("Animated Chat Background");
+        subtitle: _("Disable to save battery");
+      }
+    }
+
+    Adw.PreferencesGroup {
+      title: _("Touch &amp; Gestures");
+
+      Adw.SwitchRow haptics_row {
+        title: _("Haptic Feedback");
+        subtitle: _("Vibrate on gestures via feedbackd");
+      }
+
+      Adw.SwitchRow swipe_to_reply_row {
+        title: _("Swipe to Reply");
+        subtitle: _("Swipe left on a message to reply");
+      }
+
+      Adw.SwitchRow double_tap_react_row {
+        title: _("Double-Tap Reaction");
+        subtitle: _("Double-tap a message to react");
+      }
+
+      Adw.ComboRow quick_reaction_row {
+        title: _("Quick Reaction Emoji");
+        model: StringList {
+          strings ["❤️", "👍", "🔥", "😂", "😮", "😢", "🙏"]
+        };
+      }
+    }
+
+    Adw.PreferencesGroup {
+      title: _("Chat &amp; Media");
+
+      Adw.SwitchRow autoplay_gifs_row {
+        title: _("Auto-Play Animated GIFs");
+      }
+
+      Adw.SwitchRow send_by_enter_row {
+        title: _("Send with Enter");
+        subtitle: _("Use Ctrl+Enter for newline when enabled");
+      }
+    }
+
+    Adw.PreferencesGroup {
+      title: _("Notifications");
+
+      Adw.SwitchRow notify_private_row {
+        title: _("Private Chats");
+      }
+
+      Adw.SwitchRow notify_group_row {
+        title: _("Group Chats");
+      }
+
+      Adw.SwitchRow notify_channel_row {
+        title: _("Channels");
       }
     }
 
@@ -32,17 +122,17 @@ template $PaplPreferencesDialog : Adw.PreferencesDialog {
         title: _("Cache Size");
 
         Label cache_size_label {
-          styles ["dim-label"]
+          styles ["dim-label", "numeric"]
         }
       }
 
       Button {
-        styles ["pill"]
+        styles ["pill", "destructive-action"]
 
         label: _("Clear Cache");
         action-name: "preferences.clear-cache";
         halign: center;
-        margin-top: 24;
+        margin-top: 16;
       }
     }
   }

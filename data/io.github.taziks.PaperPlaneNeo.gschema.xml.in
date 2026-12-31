@@ -31,5 +31,60 @@
       <summary>Color Scheme</summary>
       <description>The color scheme to be used in the app</description>
     </key>
+    <key name="oled-black" type="b">
+      <default>false</default>
+      <summary>OLED Pure Black</summary>
+      <description>Use pure #000000 background in dark mode for OLED screens</description>
+    </key>
+    <key name="animated-background" type="b">
+      <default>true</default>
+      <summary>Animated Chat Background</summary>
+      <description>Animate the chat gradient background on new messages</description>
+    </key>
+    <key name="compact-mode" type="b">
+      <default>false</default>
+      <summary>Compact Mobile Layout</summary>
+      <description>Use tighter spacing between messages and rows</description>
+    </key>
+    <key name="font-scale" type="s">
+      <choices>
+        <choice value="small"/>
+        <choice value="normal"/>
+        <choice value="large"/>
+      </choices>
+      <default>'normal'</default>
+      <summary>Message Font Size</summary>
+      <description>Scale for message bubble typography</description>
+    </key>
+    <key name="haptics-enabled" type="b">
+      <default>true</default>
+      <summary>Haptic Feedback</summary>
+      <description>Enable feedbackd haptic pulses for gestures on mobile Linux</description>
+    </key>
+    <key name="swipe-to-reply" type="b">
+      <default>true</default>
+      <summary>Swipe to Reply</summary>
+      <description>Allow swiping left on a message to reply</description>
+    </key>
+    <key name="double-tap-react" type="b">
+      <default>true</default>
+      <summary>Double-Tap Quick Reaction</summary>
+      <description>Allow double-tapping a message to toggle the quick reaction</description>
+    </key>
+    <key name="quick-reaction-emoji" type="s">
+      <default>'❤️'</default>
+      <summary>Quick Reaction Emoji</summary>
+      <description>Emoji used for double-tap quick reactions</description>
+    </key>
+    <key name="autoplay-gifs" type="b">
+      <default>true</default>
+      <summary>Auto-Play Animated GIFs</summary>
+      <description>Automatically download and play GIF animations</description>
+    </key>
+    <key name="send-by-enter" type="b">
+      <default>true</default>
+      <summary>Send Message with Enter</summary>
+      <description>Send message on Enter instead of inserting a newline</description>
+    </key>
   </schema>
 </schemalist>

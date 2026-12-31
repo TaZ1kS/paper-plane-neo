@@ -519,25 +519,51 @@ impl ChatActionBar {
     }
 
     async fn select_file(&self) {
-        let dialog = gtk::FileDialog::new();
-        let filter = gtk::FileFilter::new();
+        let dialog = gtk::FileDialog::builder()
+            .title(gettext("Attach Files"))
+            .build();
         let filters = gio::ListStore::new::<gtk::FileFilter>();
-        let parent = self.root().and_downcast::<gtk::Window>().unwrap();
 
-        filter.set_name(Some(&gettext("Images")));
+        let all_filter = gtk::FileFilter::new();
+        all_filter.set_name(Some(&gettext("All Files")));
+        all_filter.add_pattern("*");
+        filters.append(&all_filter);
+
+        let img_filter = gtk::FileFilter::new();
+        img_filter.set_name(Some(&gettext("Images")));
         for mime in PHOTO_MIME_TYPES {
-            filter.add_mime_type(mime);
+            img_filter.add_mime_type(mime);
         }
+        filters.append(&img_filter);
 
-        filters.append(&filter);
+        let video_filter = gtk::FileFilter::new();
+        video_filter.set_name(Some(&gettext("Videos")));
+        video_filter.add_mime_type("video/*");
+        filters.append(&video_filter);
+
+        let audio_filter = gtk::FileFilter::new();
+        audio_filter.set_name(Some(&gettext("Audio")));
+        audio_filter.add_mime_type("audio/*");
+        filters.append(&audio_filter);
+
         dialog.set_filters(Some(&filters));
+        dialog.set_default_filter(Some(&all_filter));
 
-        if let Ok(file) = dialog.open_future(Some(&parent)).await {
-            let path = file.path().unwrap().to_str().unwrap().to_string();
-            let chat = self.chat().unwrap();
-
-            ui::SendMediaWindow::new(&parent, &chat, path, self.imp().state.get().replying())
-                .present();
+        let parent = self.root().and_downcast::<gtk::Window>().unwrap();
+        if let Ok(files) = dialog.open_multiple_future(Some(&parent)).await {
+            let mut paths = Vec::new();
+            for i in 0..files.n_items() {
+                if let Some(file) = files.item(i).and_downcast::<gio::File>() {
+                    if let Some(p) = file.path().and_then(|p| p.to_str().map(String::from)) {
+                        paths.push(p);
+                    }
+                }
+            }
+            if !paths.is_empty() {
+                let chat = self.chat().unwrap();
+                ui::SendMediaWindow::new(&parent, &chat, paths, self.imp().state.get().replying())
+                    .present();
+            }
         }
     }
 
@@ -767,7 +793,7 @@ impl ChatActionBar {
 
             let parent = self.root().and_downcast().unwrap();
             let path = path.to_str().unwrap().to_string();
-            ui::SendMediaWindow::new(&parent, &chat, path, self.imp().state.get().replying())
+            ui::SendMediaWindow::new(&parent, &chat, vec![path], self.imp().state.get().replying())
                 .present();
         }
 

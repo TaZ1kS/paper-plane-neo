@@ -373,6 +373,7 @@ messageindicators image {
 messagebubble.media:not(.with-label) messageindicators,
 messagebubble.location messageindicators,
 messagesticker messageindicators,
+messagevideonote messageindicators,
 .osd-indicator {
   background-color: alpha(black, 0.4);
   color: white;
@@ -546,8 +547,50 @@ button.reaction-pill.chosen {
   border: 1px solid @accent_bg_color;
 }
 
-.video-note-circle {
+.video-note-circle,
+.video-note-circle picture {
   border-radius: 9999px;
+}
+
+.video-note-sender {
+  background-color: alpha(black, 0.45);
+  color: white;
+  border-radius: 9999px;
+  padding: 2px 8px;
+}
+
+/* ===== OLED Pure Black, Compact Mobile, Font Scale ===== */
+window.oled-black,
+window.oled-black listview.chat-history,
+window.oled-black headerbar,
+window.oled-black .toolbar,
+window.oled-black .pinned-banner {
+  background-color: #000000;
+}
+
+window.oled-black messagebubble:not(.outgoing) {
+  background-color: #141414;
+}
+
+window.oled-black messagebubble.outgoing {
+  background-color: #1b2d42;
+}
+
+window.compact-mobile listview.chat-history > row {
+  margin: 1px 2px;
+  padding: 0;
+}
+
+window.compact-mobile messagebubble > box {
+  padding: 4px 7px;
+}
+
+window.font-small messagebubble {
+  font-size: 0.9em;
+}
+
+window.font-large messagebubble {
+  font-size: 1.18em;
 }
 
 .gif-picture {

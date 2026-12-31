@@ -10,8 +10,12 @@ use gtk::glib;
 use gtk::CompositeTemplate;
 
 use crate::config;
+use crate::strings;
 use crate::ui;
 use crate::utils;
+
+const FONT_SCALES: &[&str] = &["small", "normal", "large"];
+const QUICK_EMOJIS: &[&str] = &["❤️", "👍", "🔥", "😂", "😮", "😢", "🙏"];
 
 mod imp {
     use super::*;
@@ -21,9 +25,37 @@ mod imp {
     pub(crate) struct PreferencesDialog {
         pub(super) session: OnceCell<ui::Session>,
         #[template_child]
-        pub(super) follow_system_colors_switch: TemplateChild<gtk::Switch>,
+        pub(super) account_row: TemplateChild<adw::ActionRow>,
         #[template_child]
-        pub(super) dark_theme_switch: TemplateChild<gtk::Switch>,
+        pub(super) follow_system_colors_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub(super) dark_theme_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub(super) oled_black_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub(super) font_scale_row: TemplateChild<adw::ComboRow>,
+        #[template_child]
+        pub(super) compact_mode_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub(super) animated_background_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub(super) haptics_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub(super) swipe_to_reply_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub(super) double_tap_react_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub(super) quick_reaction_row: TemplateChild<adw::ComboRow>,
+        #[template_child]
+        pub(super) autoplay_gifs_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub(super) send_by_enter_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub(super) notify_private_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub(super) notify_group_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub(super) notify_channel_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
         pub(super) cache_size_label: TemplateChild<gtk::Label>,
     }
@@ -36,6 +68,7 @@ mod imp {
 
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
+            klass.bind_template_instance_callbacks();
 
             klass.install_action_async(
                 "preferences.clear-cache",
@@ -82,16 +115,14 @@ mod imp {
 
             let obj = self.obj();
 
-            // If the system supports color schemes, load the 'Follow system colors'
-            // switch state, otherwise make that switch insensitive
             let style_manager = adw::StyleManager::default();
             if style_manager.system_supports_color_schemes() {
                 let settings = gio::Settings::new(config::APP_ID);
                 let follow_system_colors = settings.string("color-scheme") == "default";
-                self.follow_system_colors_switch
+                self.follow_system_colors_row
                     .set_active(follow_system_colors);
             } else {
-                self.follow_system_colors_switch.set_sensitive(false);
+                self.follow_system_colors_row.set_sensitive(false);
             }
 
             obj.setup_bindings();
@@ -122,61 +153,241 @@ impl From<&ui::Session> for PreferencesDialog {
     }
 }
 
+#[gtk::template_callbacks]
 impl PreferencesDialog {
-    fn setup_bindings(&self) {
-        let imp = self.imp();
+    #[template_callback]
+    fn on_active_sessions_activated(&self) {
+        let Some(model) = self.session().model() else {
+            return;
+        };
+        let client_id = model.client_().id();
 
-        // 'Follow system colors' switch state handling
-        imp.follow_system_colors_switch
-            .connect_active_notify(|switch| {
-                let style_manager = adw::StyleManager::default();
-                let settings = gio::Settings::new(config::APP_ID);
-                if switch.is_active() {
-                    // Prefer light theme unless the system prefers dark colors
-                    style_manager.set_color_scheme(adw::ColorScheme::PreferLight);
-                    settings.set_string("color-scheme", "default").unwrap();
-                } else {
-                    // Set default state for the dark theme switch
-                    style_manager.set_color_scheme(adw::ColorScheme::ForceLight);
-                    settings.set_string("color-scheme", "light").unwrap();
-                }
-            });
+        let dialog = adw::Dialog::builder()
+            .title(gettext("Active Sessions"))
+            .content_width(360)
+            .content_height(460)
+            .build();
 
-        // 'Dark theme' switch state handling
-        let follow_system_colors_switch = &*imp.follow_system_colors_switch;
-        imp.dark_theme_switch.connect_active_notify(clone!(
+        let toolbar_view = adw::ToolbarView::new();
+        toolbar_view.add_top_bar(&adw::HeaderBar::new());
+
+        let scrolled = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .build();
+        let list_box = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        list_box.add_css_class("boxed-list");
+        scrolled.set_child(Some(&list_box));
+        toolbar_view.set_content(Some(&scrolled));
+        dialog.set_child(Some(&toolbar_view));
+
+        let loading = adw::ActionRow::builder()
+            .title(gettext("Loading sessions…"))
+            .build();
+        list_box.append(&loading);
+
+        utils::spawn(clone!(
             #[weak]
-            follow_system_colors_switch,
-            move |switch| {
-                if !follow_system_colors_switch.is_active() {
-                    let style_manager = adw::StyleManager::default();
-                    let settings = gio::Settings::new(config::APP_ID);
-                    if switch.is_active() {
-                        // Dark mode
-                        style_manager.set_color_scheme(adw::ColorScheme::ForceDark);
-                        settings.set_string("color-scheme", "dark").unwrap();
-                    } else {
-                        // Light mode
-                        style_manager.set_color_scheme(adw::ColorScheme::ForceLight);
-                        settings.set_string("color-scheme", "light").unwrap();
+            list_box,
+            async move {
+                let res = tdlib::functions::get_active_sessions(client_id).await;
+                while let Some(child) = list_box.first_child() {
+                    list_box.remove(&child);
+                }
+                match res {
+                    Ok(tdlib::enums::Sessions::Sessions(data)) => {
+                        for sess in data.sessions {
+                            let title = if sess.is_current {
+                                format!("{} ({})", sess.device_model, gettext("Current"))
+                            } else {
+                                sess.device_model
+                            };
+                            let subtitle = format!(
+                                "{} {} · {} · {}",
+                                sess.application_name,
+                                sess.application_version,
+                                sess.platform,
+                                sess.location
+                            );
+                            let row = adw::ActionRow::builder()
+                                .title(title)
+                                .subtitle(subtitle)
+                                .build();
+                            row.set_subtitle_lines(2);
+                            list_box.append(&row);
+                        }
+                    }
+                    Err(e) => {
+                        let row = adw::ActionRow::builder()
+                            .title(gettext("Failed to load sessions"))
+                            .subtitle(e.message)
+                            .build();
+                        list_box.append(&row);
                     }
                 }
             }
         ));
 
-        // Make the 'Dark theme' switch insensitive if the 'Follow system colors'
-        // switch is active
-        imp.follow_system_colors_switch
-            .bind_property("active", &*imp.dark_theme_switch, "sensitive")
+        dialog.present(Some(self));
+    }
+
+    fn setup_bindings(&self) {
+        let imp = self.imp();
+        let settings = gio::Settings::new(config::APP_ID);
+
+        // Account summary row
+        if let Some(model) = self.session().model() {
+            if let Some(me) = model.me() {
+                let name = strings::user_display_name(&me, true);
+                imp.account_row.set_title(&name);
+                let phone = me.phone_number();
+                let subtitle = if !phone.is_empty() {
+                    format!("+{}", phone)
+                } else {
+                    gettext("Signed in")
+                };
+                imp.account_row.set_subtitle(&subtitle);
+            }
+        }
+
+        // Theme switches
+        imp.follow_system_colors_row
+            .connect_active_notify(|row| {
+                let style_manager = adw::StyleManager::default();
+                let settings = gio::Settings::new(config::APP_ID);
+                if row.is_active() {
+                    style_manager.set_color_scheme(adw::ColorScheme::PreferLight);
+                    let _ = settings.set_string("color-scheme", "default");
+                } else {
+                    style_manager.set_color_scheme(adw::ColorScheme::ForceLight);
+                    let _ = settings.set_string("color-scheme", "light");
+                }
+            });
+
+        let follow_row = &*imp.follow_system_colors_row;
+        imp.dark_theme_row.connect_active_notify(clone!(
+            #[weak]
+            follow_row,
+            move |row| {
+                if !follow_row.is_active() {
+                    let style_manager = adw::StyleManager::default();
+                    let settings = gio::Settings::new(config::APP_ID);
+                    if row.is_active() {
+                        style_manager.set_color_scheme(adw::ColorScheme::ForceDark);
+                        let _ = settings.set_string("color-scheme", "dark");
+                    } else {
+                        style_manager.set_color_scheme(adw::ColorScheme::ForceLight);
+                        let _ = settings.set_string("color-scheme", "light");
+                    }
+                }
+            }
+        ));
+
+        imp.follow_system_colors_row
+            .bind_property("active", &*imp.dark_theme_row, "sensitive")
             .flags(glib::BindingFlags::SYNC_CREATE | glib::BindingFlags::INVERT_BOOLEAN)
             .build();
 
-        // Have the 'Dark theme' switch state always updated with the dark state
         let style_manager = adw::StyleManager::default();
         style_manager
-            .bind_property("dark", &*imp.dark_theme_switch, "active")
+            .bind_property("dark", &*imp.dark_theme_row, "active")
             .flags(glib::BindingFlags::SYNC_CREATE)
             .build();
+
+        // Direct GSettings boolean bindings
+        for (key, row) in [
+            ("oled-black", &*imp.oled_black_row),
+            ("compact-mode", &*imp.compact_mode_row),
+            ("animated-background", &*imp.animated_background_row),
+            ("haptics-enabled", &*imp.haptics_row),
+            ("swipe-to-reply", &*imp.swipe_to_reply_row),
+            ("double-tap-react", &*imp.double_tap_react_row),
+            ("autoplay-gifs", &*imp.autoplay_gifs_row),
+            ("send-by-enter", &*imp.send_by_enter_row),
+        ] {
+            settings.bind(key, row, "active").build();
+        }
+
+        // Font scale combo
+        let current_scale = settings.string("font-scale");
+        let scale_idx = FONT_SCALES
+            .iter()
+            .position(|&s| s == current_scale.as_str())
+            .unwrap_or(1) as u32;
+        imp.font_scale_row.set_selected(scale_idx);
+        imp.font_scale_row.connect_selected_notify(|row| {
+            let idx = row.selected() as usize;
+            if let Some(&val) = FONT_SCALES.get(idx) {
+                let settings = gio::Settings::new(config::APP_ID);
+                let _ = settings.set_string("font-scale", val);
+            }
+        });
+
+        // Quick reaction emoji combo
+        let current_emoji = settings.string("quick-reaction-emoji");
+        let emoji_idx = QUICK_EMOJIS
+            .iter()
+            .position(|&e| e == current_emoji.as_str())
+            .unwrap_or(0) as u32;
+        imp.quick_reaction_row.set_selected(emoji_idx);
+        imp.quick_reaction_row.connect_selected_notify(|row| {
+            let idx = row.selected() as usize;
+            if let Some(&val) = QUICK_EMOJIS.get(idx) {
+                let settings = gio::Settings::new(config::APP_ID);
+                let _ = settings.set_string("quick-reaction-emoji", val);
+            }
+        });
+
+        // Scope notification toggles
+        if let Some(model) = self.session().model() {
+            let client_id = model.client_().id();
+            let priv_unmuted = model.private_chats_notification_settings().0.mute_for == 0;
+            let grp_unmuted = model.group_chats_notification_settings().0.mute_for == 0;
+            let ch_unmuted = model.channel_chats_notification_settings().0.mute_for == 0;
+
+            imp.notify_private_row.set_active(priv_unmuted);
+            imp.notify_group_row.set_active(grp_unmuted);
+            imp.notify_channel_row.set_active(ch_unmuted);
+
+            for (row, scope, base_settings) in [
+                (
+                    &*imp.notify_private_row,
+                    tdlib::enums::NotificationSettingsScope::PrivateChats,
+                    model.private_chats_notification_settings().0,
+                ),
+                (
+                    &*imp.notify_group_row,
+                    tdlib::enums::NotificationSettingsScope::GroupChats,
+                    model.group_chats_notification_settings().0,
+                ),
+                (
+                    &*imp.notify_channel_row,
+                    tdlib::enums::NotificationSettingsScope::ChannelChats,
+                    model.channel_chats_notification_settings().0,
+                ),
+            ] {
+                row.connect_active_notify(move |r| {
+                    let mut s = base_settings.clone();
+                    s.mute_for = if r.is_active() { 0 } else { i32::MAX / 2 };
+                    let scope = scope.clone();
+                    utils::spawn(async move {
+                        if let Err(e) = tdlib::functions::set_scope_notification_settings(
+                            scope, s, client_id,
+                        )
+                        .await
+                        {
+                            log::warn!("Failed to update notification settings: {:?}", e);
+                        }
+                    });
+                });
+            }
+        }
     }
 
     async fn calculate_cache_size(&self) {
@@ -184,7 +395,9 @@ impl PreferencesDialog {
         match tdlib::functions::get_storage_statistics(0, client_id).await {
             Ok(tdlib::enums::StorageStatistics::StorageStatistics(data)) => {
                 let size = glib::format_size(data.size as u64);
-                self.imp().cache_size_label.set_label(&size);
+                self.imp()
+                    .cache_size_label
+                    .set_label(&format!("{} ({} files)", size, data.count));
             }
             Err(e) => {
                 log::warn!("Error getting the storage statistics: {e:?}");
@@ -210,7 +423,9 @@ impl PreferencesDialog {
         {
             Ok(tdlib::enums::StorageStatistics::StorageStatistics(data)) => {
                 let size = glib::format_size(data.size as u64);
-                self.imp().cache_size_label.set_label(&size);
+                self.imp()
+                    .cache_size_label
+                    .set_label(&format!("{} ({} files)", size, data.count));
 
                 self.add_toast(adw::Toast::new(&gettext("Cache cleared")));
             }

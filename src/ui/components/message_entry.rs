@@ -118,10 +118,17 @@ mod imp {
                 #[upgrade_or]
                 glib::Propagation::Proceed,
                 move |_, key, _, modifier| {
-                    if !modifier.contains(gdk::ModifierType::CONTROL_MASK)
-                        && !modifier.contains(gdk::ModifierType::SHIFT_MASK)
-                        && (key == gdk::Key::Return || key == gdk::Key::KP_Enter)
-                    {
+                    let send_by_enter =
+                        gtk::gio::Settings::new(crate::config::APP_ID).boolean("send-by-enter");
+                    let is_enter = key == gdk::Key::Return || key == gdk::Key::KP_Enter;
+                    let has_ctrl = modifier.contains(gdk::ModifierType::CONTROL_MASK);
+                    let has_shift = modifier.contains(gdk::ModifierType::SHIFT_MASK);
+                    let should_send = if send_by_enter {
+                        is_enter && !has_ctrl && !has_shift
+                    } else {
+                        is_enter && has_ctrl
+                    };
+                    if should_send {
                         obj.emit_by_name::<()>("activate", &[]);
                         glib::Propagation::Stop
                     } else {

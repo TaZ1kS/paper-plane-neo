@@ -152,11 +152,25 @@ impl ui::MessageBaseExt for MessageAnimation {
                     }
                 }
             }
+            let autoplay = gio::Settings::new(crate::config::APP_ID).boolean("autoplay-gifs");
             if data.animation.animation.local.is_downloading_completed
                 && !data.animation.animation.local.path.is_empty()
             {
-                self.play_file(&data.animation.animation.local.path);
-            } else {
+                if autoplay {
+                    self.play_file(&data.animation.animation.local.path);
+                } else {
+                    let media = gtk::MediaFile::for_file(&gio::File::for_path(
+                        &data.animation.animation.local.path,
+                    ));
+                    media.set_loop(true);
+                    media.set_muted(true);
+                    media.set_playing(false);
+                    if let Some(pic) = imp.picture.borrow().as_ref() {
+                        pic.set_paintable(Some(&media));
+                    }
+                    imp.media_file.replace(Some(media));
+                }
+            } else if autoplay {
                 let session = message.chat_().session_();
                 let file_id = data.animation.animation.id;
                 utils::spawn(clone!(
@@ -192,6 +206,25 @@ impl MessageAnimation {
     fn toggle_or_download(&self) {
         if let Some(media) = self.imp().media_file.borrow().as_ref() {
             media.set_playing(!media.is_playing());
+            return;
+        }
+        let Some(message) = self.imp().message.upgrade() else {
+            return;
+        };
+        if let tdlib::enums::MessageContent::MessageAnimation(data) = message.content().0 {
+            let session = message.chat_().session_();
+            let file_id = data.animation.animation.id;
+            utils::spawn(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                async move {
+                    if let Ok(file) = session.download_file(file_id).await {
+                        if file.local.is_downloading_completed && !file.local.path.is_empty() {
+                            obj.play_file(&file.local.path);
+                        }
+                    }
+                }
+            ));
         }
     }
 }

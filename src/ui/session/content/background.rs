@@ -360,6 +360,9 @@ impl Background {
     }
 
     pub(crate) fn animate(&self) {
+        if !gio::Settings::new(crate::config::APP_ID).boolean("animated-background") {
+            return;
+        }
         let animation = self.imp().animation.get().unwrap();
 
         let val = animation.value();
