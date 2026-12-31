@@ -44,7 +44,9 @@ pub(crate) use self::location::MessageLocation;
 pub(crate) use self::media_picture::MediaPicture;
 pub(crate) use self::photo::MessagePhoto;
 pub(crate) use self::poll::MessagePoll;
+pub(crate) use self::reactions::display_reaction_emoji;
 pub(crate) use self::reactions::MessageReactions;
+pub(crate) use self::reactions::QUICK_REACTIONS;
 pub(crate) use self::reply::MessageReply;
 pub(crate) use self::sticker::MessageSticker;
 pub(crate) use self::text::MessageText;
@@ -124,10 +126,15 @@ mod imp {
                         variant.and_then(|v| v.str()),
                         widget.message().downcast::<model::Message>(),
                     ) {
-                        reactions::toggle_emoji_reaction(&msg, emoji);
+                        reactions::toggle_emoji_reaction(Some(widget.upcast_ref()), &msg, emoji);
                     }
                 },
             );
+            klass.install_action("message-row.react-more", None, move |widget, _, _| {
+                if let Ok(msg) = widget.message().downcast::<model::Message>() {
+                    reactions::show_all_reactions_dialog(widget.upcast_ref(), &msg);
+                }
+            });
             klass.install_action("message-row.edit", None, move |widget, _, _| widget.edit());
             klass.install_action("message-row.revoke-delete", None, move |widget, _, _| {
                 widget.show_delete_dialog(true)
@@ -272,7 +279,11 @@ impl Row {
             }
             if let Ok(message) = self.message().downcast::<model::Message>() {
                 let emoji = settings.string("quick-reaction-emoji");
-                reactions::toggle_emoji_reaction(&message, emoji.as_str());
+                reactions::toggle_emoji_reaction(
+                    Some(self.upcast_ref()),
+                    &message,
+                    emoji.as_str(),
+                );
             }
         }
     }
@@ -931,6 +942,7 @@ impl Row {
             self.action_set_enabled("message-row.pin", !message.is_pinned());
             self.action_set_enabled("message-row.unpin", message.is_pinned());
             self.action_set_enabled("message-row.react", true);
+            self.action_set_enabled("message-row.react-more", true);
             self.action_set_enabled("message-row.delete", message.can_be_deleted_only_for_self());
             self.action_set_enabled(
                 "message-row.revoke-delete",
@@ -946,6 +958,7 @@ impl Row {
             self.action_set_enabled("message-row.copy-link", false);
             self.action_set_enabled("message-row.save-media", false);
             self.action_set_enabled("message-row.react", false);
+            self.action_set_enabled("message-row.react-more", false);
             self.action_set_enabled("message-row.delete", false);
             self.action_set_enabled("message-row.revoke-delete", false);
         }

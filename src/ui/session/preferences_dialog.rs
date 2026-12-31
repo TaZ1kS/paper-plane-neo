@@ -15,7 +15,7 @@ use crate::ui;
 use crate::utils;
 
 const FONT_SCALES: &[&str] = &["small", "normal", "large"];
-const QUICK_EMOJIS: &[&str] = &["❤️", "👍", "🔥", "😂", "😮", "😢", "🙏"];
+const QUICK_EMOJIS: &[&str] = &["❤️", "👍", "🔥", "😁", "😱", "😢", "🙏"];
 
 mod imp {
     use super::*;

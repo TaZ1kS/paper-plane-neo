@@ -153,11 +153,13 @@ impl MessageBubble {
             .and_then(|c| c.downcast::<ui::MessageReactions>().ok())
         {
             existing.update_from_message(message);
-            imp.reactions_bin.set_visible(existing.is_visible());
         } else {
             let reactions = ui::MessageReactions::new();
+            reactions
+                .bind_property("visible", &*imp.reactions_bin, "visible")
+                .flags(glib::BindingFlags::SYNC_CREATE)
+                .build();
             reactions.update_from_message(message);
-            imp.reactions_bin.set_visible(reactions.is_visible());
             imp.reactions_bin.set_child(Some(&reactions));
         }
 

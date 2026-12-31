@@ -22,6 +22,8 @@ mod imp {
     pub(crate) struct MessageSticker {
         pub(super) message: glib::WeakRef<model::Message>,
         #[template_child]
+        pub(super) content_box: TemplateChild<gtk::Box>,
+        #[template_child]
         pub(super) overlay: TemplateChild<gtk::Overlay>,
         #[template_child]
         pub(super) click: TemplateChild<gtk::GestureClick>,
@@ -29,6 +31,8 @@ mod imp {
         pub(super) sticker: TemplateChild<ui::Sticker>,
         #[template_child]
         pub(super) indicators: TemplateChild<ui::MessageIndicators>,
+        #[template_child]
+        pub(super) reactions: TemplateChild<ui::MessageReactions>,
     }
 
     #[glib::object_subclass]
@@ -107,6 +111,7 @@ impl ui::MessageBaseExt for MessageSticker {
         imp.message.set(Some(message));
 
         imp.indicators.set_message(message.upcast_ref());
+        imp.reactions.update_from_message(message);
 
         if matches!(
             message.reply_to(),
@@ -121,9 +126,9 @@ impl ui::MessageBaseExt for MessageSticker {
             // FIXME: Do not show message reply when message is being deleted
             // Sticker and the reply should be at the opposite sides of the box
             if message.is_outgoing() {
-                reply.insert_before(self, Some(&imp.overlay.get()));
+                reply.insert_before(self, Some(&imp.content_box.get()));
             } else {
-                reply.insert_after(self, Some(&imp.overlay.get()));
+                reply.insert_after(self, Some(&imp.content_box.get()));
             }
         }
 

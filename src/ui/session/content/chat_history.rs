@@ -1294,11 +1294,11 @@ impl ChatHistory {
                 .margin_start(6)
                 .margin_end(6)
                 .build();
-            for emoji in ["👍", "❤️", "🔥", "😂", "😮", "😢", "🙏"] {
+            for &raw_emoji in ui::QUICK_REACTIONS {
                 let btn = gtk::Button::builder()
-                    .label(emoji)
+                    .label(ui::display_reaction_emoji(raw_emoji))
                     .action_name("message-row.react")
-                    .action_target(&emoji.to_variant())
+                    .action_target(&raw_emoji.to_variant())
                     .build();
                 btn.add_css_class("flat");
                 btn.add_css_class("circular");
@@ -1313,6 +1313,24 @@ impl ChatHistory {
                 ));
                 reactions_bar.append(&btn);
             }
+            let more_btn = gtk::Button::builder()
+                .icon_name("list-add-symbolic")
+                .action_name("message-row.react-more")
+                .tooltip_text(gettext("More reactions"))
+                .build();
+            more_btn.add_css_class("flat");
+            more_btn.add_css_class("circular");
+            more_btn.add_css_class("reaction-quick-btn");
+            more_btn.add_css_class("reaction-more-btn");
+            more_btn.connect_clicked(clone!(
+                #[weak]
+                menu,
+                move |_| {
+                    haptics::trigger("button-pressed");
+                    menu.popdown();
+                }
+            ));
+            reactions_bar.append(&more_btn);
             menu.add_child(&reactions_bar, "reactions");
 
             menu

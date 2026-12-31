@@ -14,6 +14,8 @@ mod imp {
     pub(crate) struct MessageInteractionInfo {
         #[property(get)]
         pub(super) reply_count: Cell<u32>,
+        #[property(get)]
+        pub(super) reactions_version: Cell<u32>,
         pub(super) reactions: RefCell<Vec<tdlib::types::MessageReaction>>,
     }
 
@@ -56,6 +58,9 @@ impl MessageInteractionInfo {
         self.imp()
             .reactions
             .replace(extract_reactions(interaction_info));
+        let next = self.imp().reactions_version.get().wrapping_add(1);
+        self.imp().reactions_version.set(next);
+        self.notify_reactions_version();
     }
 
     pub(crate) fn reactions(&self) -> Vec<tdlib::types::MessageReaction> {
