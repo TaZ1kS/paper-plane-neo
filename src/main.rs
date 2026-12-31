@@ -56,13 +56,21 @@ fn main() -> glib::ExitCode {
 
             glib::set_application_name("Paper Plane Neo");
 
+            let datadir = std::env::var("PAPER_PLANE_NEO_DATADIR").ok();
+            let res_path = datadir
+                .as_ref()
+                .map(|d| format!("{d}/resources.gresource"))
+                .unwrap_or_else(|| config::RESOURCES_FILE.to_string());
+            let ui_res_path = datadir
+                .as_ref()
+                .map(|d| format!("{d}/ui-resources.gresource"))
+                .unwrap_or_else(|| config::UI_RESOURCES_FILE.to_string());
+
             gio::resources_register(
-                &gio::Resource::load(config::RESOURCES_FILE)
-                    .expect("Could not load gresource file"),
+                &gio::Resource::load(&res_path).expect("Could not load gresource file"),
             );
             gio::resources_register(
-                &gio::Resource::load(config::UI_RESOURCES_FILE)
-                    .expect("Could not load UI gresource file"),
+                &gio::Resource::load(&ui_res_path).expect("Could not load UI gresource file"),
             );
 
             let log_level = match dict.lookup::<String>("log-level").unwrap() {

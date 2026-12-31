@@ -582,7 +582,7 @@ impl ChatActionBar {
             .spawn()
             .or_else(|_| {
                 std::process::Command::new("parecord")
-                    .args(["--file-format=ogg", "--channels=1", "--rate=48000", &path_str])
+                    .args(["--file-format=oga", "--channels=1", "--rate=48000", &path_str])
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
