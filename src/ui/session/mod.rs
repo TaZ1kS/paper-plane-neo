@@ -23,6 +23,7 @@ pub(crate) use self::content::ChatHistoryRow;
 pub(crate) use self::content::ChatInfoWindow;
 pub(crate) use self::content::Content;
 pub(crate) use self::content::EventRow;
+pub(crate) use self::content::GalleryItem;
 pub(crate) use self::content::MediaPicture;
 pub(crate) use self::content::MediaViewer;
 pub(crate) use self::content::MessageAnimation;
@@ -47,6 +48,7 @@ pub(crate) use self::content::MessageVenue;
 pub(crate) use self::content::MessageVideo;
 pub(crate) use self::content::MessageVideoNote;
 pub(crate) use self::content::SendMediaWindow;
+pub(crate) use self::content::StickerPicker;
 pub(crate) use self::preferences_dialog::PreferencesDialog;
 pub(crate) use self::row::Row;
 pub(crate) use self::sidebar::Avatar as SidebarAvatar;
@@ -213,6 +215,51 @@ impl From<&model::ClientStateSession> for Session {
 impl Session {
     pub(crate) fn model(&self) -> Option<model::ClientStateSession> {
         self.imp().model.upgrade()
+    }
+
+    pub(crate) fn open_telegram_link(&self, uri: &str) -> bool {
+        let username = if let Some(rest) = uri
+            .strip_prefix("https://t.me/")
+            .or_else(|| uri.strip_prefix("http://t.me/"))
+        {
+            let first = rest.split(['/', '?', '#']).next().unwrap_or("");
+            if first.is_empty()
+                || first.starts_with('+')
+                || first == "c"
+                || first == "joinchat"
+                || first == "addstickers"
+                || first == "share"
+            {
+                return false;
+            }
+            first
+        } else if let Some(rest) = uri.strip_prefix("tg://resolve?domain=") {
+            let first = rest.split(['&', '#']).next().unwrap_or("");
+            if first.is_empty() {
+                return false;
+            }
+            first
+        } else {
+            return false;
+        };
+
+        let Some(model) = self.model() else {
+            return false;
+        };
+        let client_id = model.client_().id();
+        let username = username.to_string();
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                if let Ok(tdlib::enums::Chat::Chat(chat)) =
+                    tdlib::functions::search_public_chat(username, client_id).await
+                {
+                    obj.select_chat(chat.id);
+                }
+            }
+        ));
+        true
     }
 
     pub(crate) fn select_chat(&self, id: ChatId) {

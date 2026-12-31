@@ -104,7 +104,93 @@ impl ui::MessageBaseExt for MessageText {
                 ))
                 .bind(&*imp.message_bubble, "label", Some(message));
             bindings.push(text_binding);
+
+            // Rich link preview card if attached.
+            if let tdlib::enums::MessageContent::MessageText(ref data) = message.content().0 {
+                if let Some(ref lp) = data.link_preview {
+                    let card = gtk::Box::builder()
+                        .orientation(gtk::Orientation::Horizontal)
+                        .spacing(8)
+                        .margin_top(4)
+                        .build();
+                    card.add_css_class("link-preview-card");
+
+                    let bar = gtk::Box::builder().width_request(3).build();
+                    bar.add_css_class("link-preview-bar");
+                    card.append(&bar);
+
+                    let info = gtk::Box::builder()
+                        .orientation(gtk::Orientation::Vertical)
+                        .spacing(2)
+                        .hexpand(true)
+                        .build();
+                    if !lp.site_name.is_empty() {
+                        let site = gtk::Label::builder()
+                            .label(&lp.site_name)
+                            .xalign(0.0)
+                            .ellipsize(gtk::pango::EllipsizeMode::End)
+                            .build();
+                        site.add_css_class("caption-heading");
+                        site.add_css_class("accent");
+                        info.append(&site);
+                    }
+                    if !lp.title.is_empty() {
+                        let title = gtk::Label::builder()
+                            .label(&lp.title)
+                            .xalign(0.0)
+                            .wrap(true)
+                            .lines(2)
+                            .ellipsize(gtk::pango::EllipsizeMode::End)
+                            .build();
+                        title.add_css_class("heading");
+                        info.append(&title);
+                    }
+                    if !lp.description.text.is_empty() {
+                        let desc = gtk::Label::builder()
+                            .label(&lp.description.text)
+                            .xalign(0.0)
+                            .wrap(true)
+                            .lines(2)
+                            .ellipsize(gtk::pango::EllipsizeMode::End)
+                            .build();
+                        desc.add_css_class("caption");
+                        desc.add_css_class("dim-label");
+                        info.append(&desc);
+                    }
+                    card.append(&info);
+
+                    let url = lp.url.clone();
+                    let click = gtk::GestureClick::builder().button(1).build();
+                    let bubble_weak = imp.message_bubble.downgrade();
+                    click.connect_released(move |gesture, _, _, _| {
+                        gesture.set_state(gtk::EventSequenceState::Claimed);
+                        if let Some(b) = bubble_weak.upgrade() {
+                            if let Some(session) = b
+                                .ancestor(ui::Session::static_type())
+                                .and_downcast::<ui::Session>()
+                            {
+                                if session.open_telegram_link(&url) {
+                                    return;
+                                }
+                            }
+                            let win = b.root().and_downcast::<gtk::Window>();
+                            gtk::UriLauncher::new(&url).launch(
+                                win.as_ref(),
+                                gtk::gio::Cancellable::NONE,
+                                |_| {},
+                            );
+                        }
+                    });
+                    card.add_controller(click);
+                    imp.message_bubble.set_suffix(Some(card.upcast_ref()));
+                } else {
+                    imp.message_bubble.set_suffix(None);
+                }
+            } else {
+                imp.message_bubble.set_suffix(None);
+            }
         } else if let Some(sponsored_message) = message.downcast_ref::<model::SponsoredMessage>() {
+            imp.message_bubble.set_suffix(None);
             imp.message_bubble
                 .update_from_sponsored_message(sponsored_message);
 

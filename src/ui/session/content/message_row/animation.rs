@@ -113,7 +113,25 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for MessageAnimation {}
+    impl WidgetImpl for MessageAnimation {
+        fn unmap(&self) {
+            if let Some(media) = self.media_file.borrow().as_ref() {
+                if media.is_playing() {
+                    media.set_playing(false);
+                }
+            }
+            self.parent_unmap();
+        }
+
+        fn map(&self) {
+            self.parent_map();
+            if gio::Settings::new(crate::config::APP_ID).boolean("autoplay-gifs") {
+                if let Some(media) = self.media_file.borrow().as_ref() {
+                    media.set_playing(true);
+                }
+            }
+        }
+    }
     impl ui::MessageBaseImpl for MessageAnimation {}
 }
 

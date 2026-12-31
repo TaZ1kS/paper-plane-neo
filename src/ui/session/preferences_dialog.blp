@@ -103,6 +103,15 @@ template $PaplPreferencesDialog : Adw.PreferencesDialog {
         title: _("Auto-Play Animated GIFs");
       }
 
+      Adw.SwitchRow auto_download_photos_row {
+        title: _("Auto-Download Photos");
+      }
+
+      Adw.SwitchRow auto_download_videos_row {
+        title: _("Auto-Download Videos");
+        subtitle: _("Disable to save mobile data");
+      }
+
       Adw.SwitchRow send_by_enter_row {
         title: _("Send with Enter");
         subtitle: _("Use Ctrl+Enter for newline when enabled");
@@ -122,6 +131,22 @@ template $PaplPreferencesDialog : Adw.PreferencesDialog {
 
       Adw.SwitchRow notify_channel_row {
         title: _("Channels");
+      }
+    }
+
+    Adw.PreferencesGroup {
+      title: _("Privacy &amp; Security");
+
+      Adw.ActionRow app_pin_row {
+        title: _("App PIN Lock");
+        subtitle: _("Disabled");
+        activatable: true;
+        activated => $on_app_pin_activated() swapped;
+
+        [suffix]
+        Image {
+          icon-name: "go-next-symbolic";
+        }
       }
     }
 

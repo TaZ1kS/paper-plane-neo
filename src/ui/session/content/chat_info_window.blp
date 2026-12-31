@@ -52,6 +52,35 @@ template $PaplChatInfoWindow : Adw.Window {
 
               selection-mode: none;
             }
+
+            Box {
+              orientation: horizontal;
+              halign: center;
+              margin-top: 12;
+              styles ["linked"]
+
+              ToggleButton media_tab_photos {
+                label: _("Photos");
+                active: true;
+              }
+
+              ToggleButton media_tab_files {
+                label: _("Files");
+                group: media_tab_photos;
+              }
+
+              ToggleButton media_tab_links {
+                label: _("Links");
+                group: media_tab_photos;
+              }
+            }
+
+            ListBox shared_content_list {
+              styles ["boxed-list"]
+              selection-mode: none;
+              margin-top: 8;
+              margin-bottom: 16;
+            }
           };
         };
       };

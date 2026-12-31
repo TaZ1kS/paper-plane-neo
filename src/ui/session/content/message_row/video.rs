@@ -9,6 +9,7 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
+use crate::haptics;
 use crate::model;
 use crate::ui;
 use crate::ui::MessageBaseExt;
@@ -23,6 +24,8 @@ mod imp {
         pub(super) handler_id: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) message: glib::WeakRef<model::Message>,
         pub(super) is_animation: Cell<bool>,
+        pub(super) loaded_path: RefCell<Option<String>>,
+        pub(super) media_file: RefCell<Option<gtk::MediaFile>>,
         #[template_child]
         pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
         #[template_child]
@@ -72,14 +75,38 @@ mod imp {
             }
         }
 
+        fn constructed(&self) {
+            self.parent_constructed();
+            let obj = self.obj().clone();
+            let click = gtk::GestureClick::builder().button(1).build();
+            click.connect_released(move |_, n_press, _, _| {
+                if n_press == 1 {
+                    obj.on_video_tapped();
+                }
+            });
+            self.picture.add_controller(click);
+        }
+
         fn dispose(&self) {
+            if let Some(media) = self.media_file.borrow_mut().take() {
+                media.set_playing(false);
+            }
             if let (Some(msg), Some(handler_id)) = (self.message.upgrade(), self.handler_id.take()) {
                 msg.disconnect(handler_id);
             }
         }
     }
 
-    impl WidgetImpl for MessageVideo {}
+    impl WidgetImpl for MessageVideo {
+        fn unmap(&self) {
+            if let Some(media) = self.media_file.borrow().as_ref() {
+                if media.is_playing() {
+                    media.set_playing(false);
+                }
+            }
+            self.parent_unmap();
+        }
+    }
     impl ui::MessageBaseImpl for MessageVideo {}
 }
 
@@ -104,6 +131,10 @@ impl ui::MessageBaseExt for MessageVideo {
             old_message.disconnect(handler_id);
         }
 
+        imp.loaded_path.replace(None);
+        if let Some(media) = imp.media_file.borrow_mut().take() {
+            media.set_playing(false);
+        }
         imp.message_bubble.update_from_message(message, true);
 
         let handler_id = message.connect_content_notify(clone!(
@@ -159,6 +190,7 @@ impl MessageVideo {
         imp.picture.set_aspect_ratio(aspect_ratio);
 
         let file_id = file.id;
+        let auto_dl = gtk::gio::Settings::new(crate::config::APP_ID).boolean("auto-download-videos");
         if utils::is_valid_local_file(&file) {
             self.load_video(&file.local.path, file_id, session, true);
         } else {
@@ -173,15 +205,22 @@ impl MessageVideo {
                     .as_ref(),
             );
 
-            utils::spawn(clone!(
-                #[weak(rename_to = obj)]
-                self,
-                #[weak]
-                session,
-                async move {
-                    obj.download_video(file_id, &session, false).await;
+            if auto_dl || imp.is_animation.get() {
+                utils::spawn(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    #[weak]
+                    session,
+                    async move {
+                        obj.download_video(file_id, &session, false).await;
+                    }
+                ));
+            } else {
+                let current = imp.indicator.label().to_string();
+                if !current.starts_with('▶') {
+                    imp.indicator.set_label(&format!("▶ {current}"));
                 }
-            ));
+            }
         }
     }
 
@@ -201,6 +240,63 @@ impl MessageVideo {
         }
     }
 
+    fn on_video_tapped(&self) {
+        haptics::trigger("button-pressed");
+        let imp = self.imp();
+        let Some(window) = self.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let Some(msg) = imp.message.upgrade() else {
+            return;
+        };
+        let (file_id, caption) = match msg.content().0 {
+            tdlib::enums::MessageContent::MessageVideo(d) => (
+                d.video.video.id,
+                if d.caption.text.is_empty() {
+                    None
+                } else {
+                    Some(d.caption.text)
+                },
+            ),
+            tdlib::enums::MessageContent::MessageAnimation(d) => (
+                d.animation.animation.id,
+                if d.caption.text.is_empty() {
+                    None
+                } else {
+                    Some(d.caption.text)
+                },
+            ),
+            _ => return,
+        };
+
+        if let Some(path) = imp.loaded_path.borrow().clone() {
+            if std::path::Path::new(&path).is_file() {
+                ui::MediaViewer::present_video(&window, &path, caption);
+                return;
+            }
+        }
+
+        let session = msg.chat_().session_();
+        imp.indicator.set_label("…");
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            window,
+            #[weak]
+            session,
+            async move {
+                if let Ok(file) = session.download_file(file_id).await {
+                    if utils::is_valid_local_file(&file) {
+                        let path = file.local.path;
+                        obj.load_video(&path, file_id, &session, false);
+                        ui::MediaViewer::present_video(&window, &path, caption);
+                    }
+                }
+            }
+        ));
+    }
+
     fn load_video(
         &self,
         path: &str,
@@ -209,6 +305,7 @@ impl MessageVideo {
         allow_retry: bool,
     ) {
         let imp = self.imp();
+        imp.loaded_path.replace(Some(path.to_string()));
 
         let media = gtk::MediaFile::for_filename(path);
         media.set_muted(true);
@@ -262,6 +359,7 @@ impl MessageVideo {
         }
 
         imp.picture.set_paintable(Some(&media));
+        imp.media_file.replace(Some(media));
     }
 
     fn update_remaining_time(&self, time: i64) {

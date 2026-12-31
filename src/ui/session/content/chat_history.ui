@@ -147,48 +147,74 @@
         <property name="content">
           <object class="GtkOverlay">
             <child type="overlay">
-              <object class="GtkRevealer">
-                <property name="transition-type">slide-up</property>
-                <property name="reveal-child" bind-source="PaplChatHistory"
-                  bind-property="sticky" bind-flags="sync-create|invert-boolean"/>
+              <object class="GtkBox">
+                <property name="orientation">vertical</property>
                 <property name="valign">end</property>
                 <property name="halign">end</property>
+                <property name="spacing">4</property>
                 <child>
-                  <object class="GtkOverlay">
-                    <child type="overlay">
-                      <object class="GtkLabel">
-                        <property name="halign">center</property>
-                        <property name="valign">start</property>
-                        <property name="ellipsize">middle</property>
-                        <binding name="label">
-                          <lookup name="unread-count" type="Chat">
-                            <lookup name="chat">PaplChatHistory</lookup>
-                          </lookup>
-                        </binding>
-                        <binding name="visible">
-                          <lookup name="unread-count" type="Chat">
-                            <lookup name="chat">PaplChatHistory</lookup>
-                          </lookup>
-                        </binding>
-                        <style>
-                          <class name="unread-count"/>
-                        </style>
-                      </object>
-                    </child>
+                  <object class="GtkButton" id="mention_jump_button">
+                    <property name="halign">end</property>
+                    <property name="label">@</property>
+                    <property name="action-name">chat-history.jump-unread-mention</property>
+                    <property name="tooltip-text" translatable="yes">Jump to unread mention</property>
+                    <binding name="visible">
+                      <lookup name="unread-mention-count" type="Chat">
+                        <lookup name="chat">PaplChatHistory</lookup>
+                      </lookup>
+                    </binding>
+                    <style>
+                      <class name="circular"/>
+                      <class name="opaque"/>
+                      <class name="scroll-to-bottom"/>
+                    </style>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkRevealer">
+                    <property name="transition-type">slide-up</property>
+                    <property name="reveal-child" bind-source="PaplChatHistory"
+                      bind-property="sticky" bind-flags="sync-create|invert-boolean"/>
+                    <property name="valign">end</property>
+                    <property name="halign">end</property>
                     <child>
-                      <object class="GtkButton">
-                        <property name="halign">center</property>
-                        <property name="valign">end</property>
-                        <property name="icon-name">go-down-symbolic</property>
-                        <property name="action-name">chat-history.scroll-down</property>
-                        <accessibility>
-                          <property name="label" translatable="yes">Scroll to bottom</property>
-                        </accessibility>
-                        <style>
-                          <class name="circular"/>
-                          <class name="opaque"/>
-                          <class name="scroll-to-bottom"/>
-                        </style>
+                      <object class="GtkOverlay">
+                        <child type="overlay">
+                          <object class="GtkLabel">
+                            <property name="halign">center</property>
+                            <property name="valign">start</property>
+                            <property name="ellipsize">middle</property>
+                            <binding name="label">
+                              <lookup name="unread-count" type="Chat">
+                                <lookup name="chat">PaplChatHistory</lookup>
+                              </lookup>
+                            </binding>
+                            <binding name="visible">
+                              <lookup name="unread-count" type="Chat">
+                                <lookup name="chat">PaplChatHistory</lookup>
+                              </lookup>
+                            </binding>
+                            <style>
+                              <class name="unread-count"/>
+                            </style>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkButton">
+                            <property name="halign">center</property>
+                            <property name="valign">end</property>
+                            <property name="icon-name">go-down-symbolic</property>
+                            <property name="action-name">chat-history.scroll-down</property>
+                            <accessibility>
+                              <property name="label" translatable="yes">Scroll to bottom</property>
+                            </accessibility>
+                            <style>
+                              <class name="circular"/>
+                              <class name="opaque"/>
+                              <class name="scroll-to-bottom"/>
+                            </style>
+                          </object>
+                        </child>
                       </object>
                     </child>
                   </object>

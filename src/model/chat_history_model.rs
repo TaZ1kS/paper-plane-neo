@@ -303,4 +303,51 @@ impl ChatHistoryModel {
             .position(|item| item.message().is_some_and(|m| m.id() == message_id))
             .map(|i| i as u32)
     }
+
+    pub(crate) fn is_grouped_with_previous(&self, message_id: i64) -> bool {
+        let list = self.imp().list.borrow();
+        let Some(idx) = list
+            .iter()
+            .position(|item| item.message().is_some_and(|m| m.id() == message_id))
+        else {
+            return false;
+        };
+        if idx == 0 {
+            return false;
+        }
+        let (Some(curr), Some(prev)) = (list[idx].message(), list[idx - 1].message()) else {
+            return false;
+        };
+        curr.sender().id() == prev.sender().id() && (curr.date() - prev.date()).abs() < 300
+    }
+
+    pub(crate) fn downloaded_photos(&self) -> Vec<(i64, String, Option<String>)> {
+        let list = self.imp().list.borrow();
+        let mut out = Vec::new();
+        for item in list.iter() {
+            let Some(msg) = item.message() else {
+                continue;
+            };
+            if let tdlib::enums::MessageContent::MessagePhoto(mut d) = msg.content().0 {
+                let best = d
+                    .photo
+                    .sizes
+                    .iter()
+                    .position(|s| s.r#type == "y")
+                    .map(|p| d.photo.sizes.swap_remove(p))
+                    .or_else(|| d.photo.sizes.pop());
+                if let Some(sz) = best {
+                    if crate::utils::is_valid_local_file(&sz.photo) {
+                        let cap = if d.caption.text.is_empty() {
+                            None
+                        } else {
+                            Some(d.caption.text)
+                        };
+                        out.push((msg.id(), sz.photo.local.path, cap));
+                    }
+                }
+            }
+        }
+        out
+    }
 }

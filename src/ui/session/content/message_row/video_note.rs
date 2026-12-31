@@ -160,7 +160,16 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for MessageVideoNote {}
+    impl WidgetImpl for MessageVideoNote {
+        fn unmap(&self) {
+            if let Some(media) = self.media_file.borrow().as_ref() {
+                if media.is_playing() {
+                    media.set_playing(false);
+                }
+            }
+            self.parent_unmap();
+        }
+    }
     impl ui::MessageBaseImpl for MessageVideoNote {}
 }
 
@@ -313,7 +322,11 @@ impl MessageVideoNote {
         haptics::trigger("button-pressed");
         let imp = self.imp();
         if let Some(media) = imp.media_file.borrow().as_ref() {
-            media.set_playing(!media.is_playing());
+            let next = !media.is_playing();
+            if next {
+                crate::audio_player::register_playing(media);
+            }
+            media.set_playing(next);
             return;
         }
         let Some(message) = imp.message.upgrade() else {
@@ -344,6 +357,7 @@ impl MessageVideoNote {
     fn play_file(&self, path: &str) {
         let imp = self.imp();
         let media = gtk::MediaFile::for_file(&gio::File::for_path(path));
+        crate::audio_player::register_playing(&media);
         media.set_loop(false);
         media.set_playing(true);
         if let Some(pic) = imp.picture.borrow().as_ref() {

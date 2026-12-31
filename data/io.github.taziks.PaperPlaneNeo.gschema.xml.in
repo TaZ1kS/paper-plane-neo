@@ -91,6 +91,21 @@
       <summary>Auto-Play Animated GIFs</summary>
       <description>Automatically download and play GIF animations</description>
     </key>
+    <key name="auto-download-photos" type="b">
+      <default>true</default>
+      <summary>Auto-Download Photos</summary>
+      <description>Automatically download photos in chats</description>
+    </key>
+    <key name="auto-download-videos" type="b">
+      <default>false</default>
+      <summary>Auto-Download Videos</summary>
+      <description>Automatically download videos in chats (disable to save mobile data)</description>
+    </key>
+    <key name="app-pin-hash" type="s">
+      <default>''</default>
+      <summary>App PIN Hash</summary>
+      <description>SHA-256 hash of optional local app lock PIN</description>
+    </key>
     <key name="send-by-enter" type="b">
       <default>true</default>
       <summary>Send Message with Enter</summary>

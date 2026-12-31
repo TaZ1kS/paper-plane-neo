@@ -84,6 +84,7 @@ mod imp {
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
             klass.bind_template_instance_callbacks();
+            klass.set_css_name("messagerow");
 
             klass.install_action("message-row.reply", None, move |widget, _, _| {
                 widget.reply()
@@ -175,6 +176,26 @@ mod imp {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let offset = self.swipe_offset_x.get();
             if offset.abs() > 0.5 {
+                // Draw GPU-accelerated reply indicator pill behind the row while swiping left.
+                if offset < -6.0 {
+                    let obj = self.obj();
+                    let w = obj.width() as f32;
+                    let h = obj.height() as f32;
+                    let progress = (-offset / 56.0).clamp(0.0, 1.0);
+                    let size = 18.0 + 14.0 * progress;
+                    let rect = graphene::Rect::new(
+                        w - size - 10.0,
+                        (h - size) * 0.5,
+                        size,
+                        size,
+                    );
+                    let rounded = gtk::gsk::RoundedRect::from_rect(rect, size * 0.5);
+                    snapshot.push_rounded_clip(&rounded);
+                    let color = gtk::gdk::RGBA::new(0.21, 0.52, 0.89, 0.28 + 0.65 * progress);
+                    snapshot.append_color(&color, &rect);
+                    snapshot.pop();
+                }
+
                 snapshot.save();
                 snapshot.translate(&graphene::Point::new(offset, 0.0));
                 self.parent_snapshot(snapshot);
@@ -574,6 +595,28 @@ impl Row {
                         avatar.set_size(AVATAR_SIZE);
                         avatar.set_valign(gtk::Align::End);
 
+                        // Tap avatar in group chat to open a private chat with the sender.
+                        let avatar_click = gtk::GestureClick::builder().button(1).build();
+                        avatar_click.connect_released(clone!(
+                            #[weak(rename_to = row)]
+                            self,
+                            move |gesture, _, _, _| {
+                                if let Ok(msg) = row.message().downcast::<model::Message>() {
+                                    if let model::MessageSender::User(user) = msg.sender() {
+                                        if let Some(session) = row
+                                            .ancestor(ui::Session::static_type())
+                                            .and_downcast::<ui::Session>()
+                                        {
+                                            gesture.set_state(gtk::EventSequenceState::Claimed);
+                                            haptics::trigger("button-pressed");
+                                            session.select_chat(user.id());
+                                        }
+                                    }
+                                }
+                            }
+                        ));
+                        avatar.add_controller(avatar_click);
+
                         // Insert at the beginning
                         avatar.insert_after(self, gtk::Widget::NONE);
 
@@ -618,6 +661,16 @@ impl Row {
         self.update_content(message.clone());
 
         if let Some(msg) = message.downcast_ref::<model::Message>() {
+            let grouped = self
+                .ancestor(ui::ChatHistory::static_type())
+                .and_downcast::<ui::ChatHistory>()
+                .is_some_and(|h| h.is_grouped_with_previous(msg.id()));
+            if grouped {
+                self.add_css_class("grouped-continuation");
+            } else {
+                self.remove_css_class("grouped-continuation");
+            }
+
             let handler_id = msg.connect_content_notify(clone!(
                 #[weak(rename_to = obj)]
                 self,
@@ -711,7 +764,7 @@ impl Row {
                 }
                 MessageAnimatedEmoji(data)
                     if data.animated_emoji.sticker.clone().map(
-                        |s| matches!(s.format, tdlib::enums::StickerFormat::Webp | tdlib::enums::StickerFormat::Tgs)
+                        |s| matches!(s.format, tdlib::enums::StickerFormat::Webp | tdlib::enums::StickerFormat::Tgs | tdlib::enums::StickerFormat::Webm)
                     ).unwrap_or_default() => {
                     self.update_specific_content::<_, ui::MessageSticker>(message_);
                 }
@@ -721,8 +774,11 @@ impl Row {
                 MessagePhoto(_) => {
                     self.update_specific_content::<_, ui::MessagePhoto>(message_);
                 }
+                MessageVideo(_) => {
+                    self.update_specific_content::<_, ui::MessageVideo>(message_);
+                }
                 MessageSticker(data)
-                    if matches!(data.sticker.format, tdlib::enums::StickerFormat::Webp | tdlib::enums::StickerFormat::Tgs) =>
+                    if matches!(data.sticker.format, tdlib::enums::StickerFormat::Webp | tdlib::enums::StickerFormat::Tgs | tdlib::enums::StickerFormat::Webm) =>
                 {
                     self.update_specific_content::<_, ui::MessageSticker>(message_);
                 }

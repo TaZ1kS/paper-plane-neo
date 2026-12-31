@@ -649,6 +649,44 @@ window.compact-mobile messagebubble:not(.outgoing):dir(rtl) {
   padding: 8px 14px;
 }
 
+/* ===== FAB, Link Previews, Grouping, Voice Rec, PIN Keypad ===== */
+button.fab-new-chat {
+  min-width: 56px;
+  min-height: 56px;
+  box-shadow: 0 3px 10px 0 alpha(black, 0.35);
+}
+
+.link-preview-card {
+  background-color: alpha(currentColor, 0.05);
+  border-radius: 10px;
+  padding: 6px 8px;
+}
+
+.link-preview-bar {
+  background-color: @accent_bg_color;
+  border-radius: 2px;
+}
+
+messagerow.grouped-continuation {
+  margin-top: -2px;
+}
+
+.voice-rec-dot {
+  background-color: @error_color;
+  border-radius: 9999px;
+}
+
+button.pin-keypad-button {
+  min-width: 64px;
+  min-height: 64px;
+  font-size: 1.35em;
+  font-weight: bold;
+}
+
+window.oled-black .pin-lock-dialog {
+  background-color: #000000;
+}
+
 window.font-small messagebubble {
   font-size: 0.9em;
 }

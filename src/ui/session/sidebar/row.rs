@@ -222,6 +222,29 @@ mod imp {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let offset = self.swipe_offset_x.get();
             if offset.abs() > 0.5 {
+                let obj = self.obj();
+                let w = obj.width() as f32;
+                let h = obj.height() as f32;
+                let progress = (offset.abs() / 72.0).clamp(0.0, 1.0);
+                let size = 20.0 + 14.0 * progress;
+                let (rect, color) = if offset < 0.0 {
+                    // Left swipe: orange Archive pill.
+                    (
+                        graphene::Rect::new(w - size - 14.0, (h - size) * 0.5, size, size),
+                        gdk::RGBA::new(0.95, 0.55, 0.15, 0.30 + 0.65 * progress),
+                    )
+                } else {
+                    // Right swipe: blue Read/Unread pill.
+                    (
+                        graphene::Rect::new(14.0, (h - size) * 0.5, size, size),
+                        gdk::RGBA::new(0.21, 0.52, 0.89, 0.30 + 0.65 * progress),
+                    )
+                };
+                let rounded = gtk::gsk::RoundedRect::from_rect(rect, size * 0.5);
+                snapshot.push_rounded_clip(&rounded);
+                snapshot.append_color(&color, &rect);
+                snapshot.pop();
+
                 snapshot.save();
                 snapshot.translate(&graphene::Point::new(offset, 0.0));
                 self.parent_snapshot(snapshot);

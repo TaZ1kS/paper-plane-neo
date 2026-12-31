@@ -5,7 +5,7 @@ Priority: optional
 Architecture: @ARCH@
 Maintainer: TaZ1kS <vejmat30@gmail.com>
 Depends: @DEPENDS@, librsvg2-common
-Recommends: feedbackd, gstreamer1.0-gtk4, gstreamer1.0-plugins-good, gstreamer1.0-libav
+Recommends: feedbackd, gstreamer1.0-gtk4, gstreamer1.0-tools, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav, gstreamer1.0-pulseaudio | pipewire-audio
 Homepage: https://github.com/TaZ1kS/paper-plane-neo
 Description: Modern mobile- and touchscreen-first Telegram client
  Paper Plane Neo is a fork of Paper Plane updated to TDLib 1.8.61, stock GTK4,

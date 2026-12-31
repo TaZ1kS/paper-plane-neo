@@ -67,20 +67,89 @@ template $PaplChatActionBar  {
             icon-name: "mail-attachment-symbolic";
           }
 
+          Button sticker_picker_button {
+            styles ["circular"]
+
+            valign: end;
+            action-name: "chat-action-bar.open-sticker-picker";
+            icon-name: "emoji-people-symbolic";
+            tooltip-text: _("Stickers & GIFs");
+          }
+
           $PaplMessageEntry message_entry {
             placeholder-text: _("Message");
             hexpand: true;
             chat: bind template.chat;
           }
 
-          Button send_message_button {
-            styles ["circular", "suggested-action"]
-
+          Stack send_or_mic_stack {
+            transition-type: crossfade;
+            hhomogeneous: true;
             valign: end;
-            action-name: "chat-action-bar.send-message";
-            icon-name: "go-up-symbolic";
+
+            StackPage {
+              name: "mic";
+              child: Button voice_record_button {
+                styles ["circular"]
+
+                action-name: "chat-action-bar.start-voice-record";
+                icon-name: "audio-input-microphone-symbolic";
+                tooltip-text: _("Record voice message");
+              };
+            }
+
+            StackPage {
+              name: "send";
+              child: Button send_message_button {
+                styles ["circular", "suggested-action"]
+
+                action-name: "chat-action-bar.send-message";
+                icon-name: "go-up-symbolic";
+              };
+            }
           }
         };
+    }
+    StackPage {
+      name: "recording";
+      child: Box {
+        styles ["toolbar"]
+
+        Button {
+          styles ["circular", "destructive-action"]
+
+          action-name: "chat-action-bar.cancel-voice-record";
+          icon-name: "user-trash-symbolic";
+          tooltip-text: _("Cancel recording");
+        }
+
+        Box {
+          hexpand: true;
+          halign: center;
+          valign: center;
+          spacing: 8;
+
+          Box {
+            width-request: 10;
+            height-request: 10;
+            valign: center;
+            styles ["voice-rec-dot"]
+          }
+
+          Label recording_time_label {
+            label: "0:00";
+            styles ["heading", "numeric"]
+          }
+        }
+
+        Button {
+          styles ["circular", "suggested-action"]
+
+          action-name: "chat-action-bar.send-voice-record";
+          icon-name: "go-up-symbolic";
+          tooltip-text: _("Send voice message");
+        }
+      };
     }
     StackPage {
       name: "restricted";

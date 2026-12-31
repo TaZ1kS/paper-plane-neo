@@ -242,7 +242,30 @@ impl Sticker {
                     }
                 }
             }
-            _ => return,
+            tdlib::enums::StickerFormat::Webm => {
+                if !std::path::Path::new(&path).is_file() {
+                    if allow_retry {
+                        utils::spawn(clone!(
+                            #[weak(rename_to = obj)]
+                            self,
+                            #[weak]
+                            session,
+                            async move {
+                                obj.download_sticker(file_id, &session, looped, format, false)
+                                    .await;
+                            }
+                        ));
+                    }
+                    return;
+                }
+                let media = gtk::MediaFile::for_filename(&path);
+                media.set_muted(true);
+                media.set_loop(looped);
+                media.play();
+                let picture = gtk::Picture::new();
+                picture.set_paintable(Some(&media));
+                picture.upcast()
+            }
         };
 
         // Skip if widget was recycled by ListView

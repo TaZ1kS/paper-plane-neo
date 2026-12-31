@@ -7,6 +7,7 @@ mod event_row;
 mod media_viewer;
 mod message_row;
 mod send_media_window;
+mod sticker_picker;
 
 use std::sync::OnceLock;
 
@@ -21,6 +22,7 @@ pub(crate) use self::chat_history::ChatHistory;
 pub(crate) use self::chat_history_row::ChatHistoryRow;
 pub(crate) use self::chat_info_window::ChatInfoWindow;
 pub(crate) use self::event_row::EventRow;
+pub(crate) use self::media_viewer::GalleryItem;
 pub(crate) use self::media_viewer::MediaViewer;
 pub(crate) use self::message_row::MediaPicture;
 pub(crate) use self::message_row::MessageAnimation;
@@ -45,6 +47,7 @@ pub(crate) use self::message_row::MessageVideo;
 pub(crate) use self::message_row::MessageVideoNote;
 pub(crate) use self::message_row::Row as MessageRow;
 pub(crate) use self::send_media_window::SendMediaWindow;
+pub(crate) use self::sticker_picker::StickerPicker;
 use crate::model;
 
 mod imp {

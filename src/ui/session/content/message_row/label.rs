@@ -86,6 +86,22 @@ mod imp {
                 indicators.unparent();
             }
         }
+
+        fn constructed(&self) {
+            self.parent_constructed();
+            let obj = self.obj().clone();
+            self.label.connect_activate_link(move |_, uri| {
+                if let Some(session) = obj
+                    .ancestor(ui::Session::static_type())
+                    .and_downcast::<ui::Session>()
+                {
+                    if session.open_telegram_link(uri) {
+                        return glib::Propagation::Stop;
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+        }
     }
 
     impl WidgetImpl for MessageLabel {

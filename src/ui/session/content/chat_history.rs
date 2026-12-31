@@ -93,6 +93,13 @@ mod imp {
                 widget.scroll_down();
             });
             klass.install_action(
+                "chat-history.jump-unread-mention",
+                None,
+                move |widget, _, _| {
+                    widget.jump_to_unread_mention();
+                },
+            );
+            klass.install_action(
                 "chat-history.reply",
                 Some(glib::VariantTy::INT64),
                 move |widget, _, variant| {
@@ -256,6 +263,18 @@ mod imp {
                         }
                     } else {
                         obj.set_sticky(at_bottom);
+
+                        // Auto-hide mobile on-screen keyboard when scrolling up to read history.
+                        if !at_bottom && !imp.is_loading_messages.get() && !imp.is_auto_scrolling.get() {
+                            if let Some(root) = obj.root() {
+                                if root
+                                    .focus()
+                                    .is_some_and(|w| w.is::<gtk::TextView>())
+                                {
+                                    gtk::prelude::RootExt::set_focus(&root, gtk::Widget::NONE);
+                                }
+                            }
+                        }
 
                         // Trigger loading older messages when scrolling near the top.
                         if adj.value() > 300.0 || !imp.has_more_history.get() {
@@ -568,6 +587,61 @@ impl ChatHistory {
                 glib::ControlFlow::Continue
             }
         });
+    }
+
+    pub(crate) fn is_grouped_with_previous(&self, message_id: i64) -> bool {
+        self.imp()
+            .model
+            .borrow()
+            .as_ref()
+            .is_some_and(|m| m.is_grouped_with_previous(message_id))
+    }
+
+    pub(crate) fn gallery_items_for(
+        &self,
+        current_id: i64,
+    ) -> Option<(Vec<ui::GalleryItem>, usize)> {
+        let model = self.imp().model.borrow().clone()?;
+        let photos = model.downloaded_photos();
+        let idx = photos.iter().position(|(id, _, _)| *id == current_id)?;
+        let items = photos
+            .into_iter()
+            .map(|(_, path, caption)| ui::GalleryItem { path, caption })
+            .collect();
+        Some((items, idx))
+    }
+
+    fn jump_to_unread_mention(&self) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        haptics::trigger("button-pressed");
+        let chat_id = chat.id();
+        let client_id = chat.session_().client_().id();
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                let res = tdlib::functions::search_chat_messages(
+                    chat_id,
+                    None,
+                    String::new(),
+                    None,
+                    0,
+                    0,
+                    1,
+                    Some(tdlib::enums::SearchMessagesFilter::UnreadMention),
+                    client_id,
+                )
+                .await;
+                if let Ok(tdlib::enums::FoundChatMessages::FoundChatMessages(found)) = res {
+                    if let Some(msg) = found.messages.into_iter().next() {
+                        obj.add_to_viewed_message_ids(msg.id);
+                        obj.scroll_to_message(msg.id);
+                    }
+                }
+            }
+        ));
     }
 
     pub(crate) fn scroll_to_message(&self, target_id: i64) {

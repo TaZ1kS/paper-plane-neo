@@ -51,6 +51,10 @@ mod imp {
         pub(super) is_switching_chat: Cell<bool>,
         pub(super) state: Cell<ChatActionBarState>,
         pub(super) emoji_chooser: RefCell<Option<gtk::EmojiChooser>>,
+        pub(super) voice_child: RefCell<Option<std::process::Child>>,
+        pub(super) voice_path: RefCell<Option<std::path::PathBuf>>,
+        pub(super) voice_started_at: Cell<Option<std::time::Instant>>,
+        pub(super) voice_timer_source: RefCell<Option<glib::SourceId>>,
         pub(super) chat_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) basic_group_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) supergroup_signal_group: OnceCell<glib::SignalGroup>,
@@ -67,6 +71,10 @@ mod imp {
         pub(super) message_entry: TemplateChild<ui::MessageEntry>,
         #[template_child]
         pub(super) send_message_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) send_or_mic_stack: TemplateChild<gtk::Stack>,
+        #[template_child]
+        pub(super) recording_time_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub(super) select_file_button: TemplateChild<gtk::Button>,
         #[template_child]
@@ -98,6 +106,22 @@ mod imp {
                 None,
                 |widget, _, _| async move {
                     widget.select_file().await;
+                },
+            );
+            klass.install_action("chat-action-bar.open-sticker-picker", None, |widget, _, _| {
+                widget.open_sticker_picker();
+            });
+            klass.install_action("chat-action-bar.start-voice-record", None, |widget, _, _| {
+                widget.start_voice_recording();
+            });
+            klass.install_action("chat-action-bar.cancel-voice-record", None, |widget, _, _| {
+                widget.cancel_voice_recording();
+            });
+            klass.install_action_async(
+                "chat-action-bar.send-voice-record",
+                None,
+                |widget, _, _| async move {
+                    widget.send_voice_recording().await;
                 },
             );
             klass.install_action_async(
@@ -215,6 +239,14 @@ mod imp {
                         .map(|f| f.0.text.contains(|c: char| !c.is_whitespace()))
                         .unwrap_or_default();
                     obj.action_set_enabled("chat-action-bar.send-message", should_enable);
+                    let is_editing = matches!(obj.imp().state.get(), ChatActionBarState::Editing(_));
+                    obj.imp().send_or_mic_stack.set_visible_child_name(
+                        if should_enable || is_editing {
+                            "send"
+                        } else {
+                            "mic"
+                        },
+                    );
 
                     // Send typing action
                     if !should_enable || obj.imp().is_switching_chat.get() {
@@ -284,6 +316,16 @@ mod imp {
         }
 
         fn dispose(&self) {
+            if let Some(src) = self.voice_timer_source.borrow_mut().take() {
+                src.remove();
+            }
+            if let Some(mut child) = self.voice_child.borrow_mut().take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            if let Some(path) = self.voice_path.borrow_mut().take() {
+                let _ = std::fs::remove_file(path);
+            }
             self.top_bar_revealer.unparent();
             self.action_bar_stack.unparent();
             if let Some(emoji_chooser) = self.emoji_chooser.take() {
@@ -466,13 +508,221 @@ impl ChatActionBar {
         use ChatActionBarState::*;
         let imp = self.imp();
 
+        let has_text = imp
+            .message_entry
+            .formatted_text()
+            .map(|f| f.0.text.contains(|c: char| !c.is_whitespace()))
+            .unwrap_or_default();
         match imp.state.get() {
             Editing(_) => {
                 imp.send_message_button.set_icon_name("done-symbolic");
+                imp.send_or_mic_stack.set_visible_child_name("send");
             }
             _ => {
                 imp.send_message_button.set_icon_name("go-up-symbolic");
+                imp.send_or_mic_stack
+                    .set_visible_child_name(if has_text { "send" } else { "mic" });
             }
+        }
+    }
+
+    fn open_sticker_picker(&self) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let Some(parent) = self.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        haptics::trigger("button-pressed");
+        let reply_to = self.imp().state.get().replying();
+        let obj = self.clone();
+        ui::StickerPicker::present(&parent, &chat, reply_to, move || {
+            if matches!(obj.imp().state.get(), ChatActionBarState::Replying(_)) {
+                obj.set_state(ChatActionBarState::Composing);
+            }
+        });
+    }
+
+    fn start_voice_recording(&self) {
+        let imp = self.imp();
+        if imp.voice_child.borrow().is_some() {
+            return;
+        }
+        let temp_dir = utils::temp_dir()
+            .cloned()
+            .unwrap_or_else(std::env::temp_dir);
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let path = temp_dir.join(format!("voice_{ts}.ogg"));
+        let path_str = path.to_string_lossy().to_string();
+
+        let spawned = std::process::Command::new("gst-launch-1.0")
+            .args([
+                "-e",
+                "autoaudiosrc",
+                "!",
+                "audioconvert",
+                "!",
+                "audioresample",
+                "!",
+                "audio/x-raw,channels=1,rate=48000",
+                "!",
+                "opusenc",
+                "!",
+                "oggmux",
+                "!",
+                "filesink",
+                &format!("location={path_str}"),
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .or_else(|_| {
+                std::process::Command::new("parecord")
+                    .args(["--file-format=ogg", "--channels=1", "--rate=48000", &path_str])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+            });
+
+        let Ok(child) = spawned else {
+            utils::show_toast(
+                self,
+                gettext("Voice recording requires gst-launch-1.0 or parecord"),
+            );
+            return;
+        };
+
+        haptics::trigger("button-pressed");
+        imp.voice_child.replace(Some(child));
+        imp.voice_path.replace(Some(path));
+        imp.voice_started_at.set(Some(std::time::Instant::now()));
+        imp.recording_time_label.set_label("0:00");
+        imp.action_bar_stack.set_visible_child_name("recording");
+
+        let src = glib::timeout_add_local(
+            std::time::Duration::from_millis(250),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    if let Some(t0) = obj.imp().voice_started_at.get() {
+                        let secs = t0.elapsed().as_secs();
+                        obj.imp()
+                            .recording_time_label
+                            .set_label(&format!("{}:{:02}", secs / 60, secs % 60));
+                        glib::ControlFlow::Continue
+                    } else {
+                        glib::ControlFlow::Break
+                    }
+                }
+            ),
+        );
+        imp.voice_timer_source.replace(Some(src));
+    }
+
+    fn cancel_voice_recording(&self) {
+        let imp = self.imp();
+        if let Some(src) = imp.voice_timer_source.borrow_mut().take() {
+            src.remove();
+        }
+        imp.voice_started_at.set(None);
+        if let Some(mut child) = imp.voice_child.borrow_mut().take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(path) = imp.voice_path.borrow_mut().take() {
+            let _ = std::fs::remove_file(path);
+        }
+        haptics::trigger("button-pressed");
+        self.update_stack_page();
+    }
+
+    async fn send_voice_recording(&self) {
+        let imp = self.imp();
+        if let Some(src) = imp.voice_timer_source.borrow_mut().take() {
+            src.remove();
+        }
+        let duration = imp
+            .voice_started_at
+            .take()
+            .map(|t0| t0.elapsed().as_secs().max(1) as i32)
+            .unwrap_or(1);
+        let child_opt = imp.voice_child.borrow_mut().take();
+        let path_opt = imp.voice_path.borrow_mut().take();
+        self.update_stack_page();
+
+        let (Some(mut child), Some(path)) = (child_opt, path_opt) else {
+            return;
+        };
+
+        let _ = gio::spawn_blocking(move || {
+            let pid = child.id().to_string();
+            let _ = std::process::Command::new("kill")
+                .args(["-INT", &pid])
+                .status();
+            for _ in 0..12 {
+                if let Ok(Some(_)) = child.try_wait() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        })
+        .await;
+
+        let valid = std::fs::metadata(&path)
+            .map(|m| m.len() > 256)
+            .unwrap_or(false);
+        if !valid {
+            let _ = std::fs::remove_file(&path);
+            utils::show_toast(self, gettext("Voice message was empty"));
+            return;
+        }
+
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let chat_id = chat.id();
+        let client_id = chat.session_().client_().id();
+        let reply_id = self.imp().state.get().replying();
+        let reply_to = if reply_id != 0 {
+            Some(tdlib::enums::InputMessageReplyTo::Message(
+                tdlib::types::InputMessageReplyToMessage {
+                    message_id: reply_id,
+                    quote: None,
+                    checklist_task_id: 0,
+                },
+            ))
+        } else {
+            None
+        };
+        let content = tdlib::enums::InputMessageContent::InputMessageVoiceNote(
+            tdlib::types::InputMessageVoiceNote {
+                voice_note: tdlib::enums::InputFile::Local(tdlib::types::InputFileLocal {
+                    path: path.to_string_lossy().to_string(),
+                }),
+                duration,
+                waveform: String::new(),
+                caption: None,
+                self_destruct_type: None,
+            },
+        );
+        haptics::trigger("button-pressed");
+        if let Err(e) =
+            tdlib::functions::send_message(chat_id, None, reply_to, None, content, client_id).await
+        {
+            log::warn!("Failed to send voice note: {e:?}");
+            utils::show_toast(self, e.message);
+        } else if matches!(self.imp().state.get(), ChatActionBarState::Replying(_)) {
+            self.set_state(ChatActionBarState::Composing);
         }
     }
 

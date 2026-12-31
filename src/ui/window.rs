@@ -1,10 +1,10 @@
+use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use glib::clone;
 use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
-use gtk::prelude::*;
 use gtk::CompositeTemplate;
 
 use crate::config;
@@ -66,6 +66,17 @@ mod imp {
 
             // Load latest window state
             obj.load_window_size();
+
+            // Present local PIN lock screen if configured.
+            let pin_hash = gio::Settings::new(config::APP_ID)
+                .string("app-pin-hash")
+                .to_string();
+            if !pin_hash.is_empty() {
+                let obj_clone = obj.clone();
+                glib::idle_add_local_once(move || {
+                    obj_clone.show_pin_lock_dialog(pin_hash);
+                });
+            }
         }
     }
 
@@ -234,6 +245,124 @@ impl Window {
             .set_boolean("is-maximized", self.is_maximized())?;
 
         Ok(())
+    }
+
+    fn show_pin_lock_dialog(&self, expected_hash: String) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let dialog = adw::Dialog::builder()
+            .can_close(false)
+            .content_width(320)
+            .content_height(460)
+            .build();
+        dialog.add_css_class("pin-lock-dialog");
+
+        let vbox = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(16)
+            .valign(gtk::Align::Center)
+            .halign(gtk::Align::Center)
+            .margin_top(24)
+            .margin_bottom(24)
+            .margin_start(24)
+            .margin_end(24)
+            .build();
+
+        let icon = gtk::Image::builder()
+            .icon_name("system-lock-screen-symbolic")
+            .pixel_size(48)
+            .build();
+        let title = gtk::Label::builder().label(gettext("Enter PIN")).build();
+        title.add_css_class("title-2");
+        let dots = gtk::Label::builder().label(" ").build();
+        dots.add_css_class("title-1");
+
+        let entered = Rc::new(RefCell::new(String::new()));
+        let update_dots = {
+            let entered = entered.clone();
+            let dots = dots.clone();
+            move || {
+                let n = entered.borrow().len();
+                dots.set_label(&if n == 0 {
+                    " ".to_string()
+                } else {
+                    "● ".repeat(n).trim_end().to_string()
+                });
+            }
+        };
+
+        let check_pin = {
+            let entered = entered.clone();
+            let title = title.clone();
+            let dialog = dialog.clone();
+            let expected_hash = expected_hash.clone();
+            let update_dots = update_dots.clone();
+            move || {
+                let pin = entered.borrow().clone();
+                if let Some(mut hasher) = glib::Checksum::new(glib::ChecksumType::Sha256) {
+                    hasher.update(format!("ppn:{pin}").as_bytes());
+                    if hasher.string().is_some_and(|h| h.as_str() == expected_hash) {
+                        crate::haptics::trigger("button-pressed");
+                        dialog.force_close();
+                        return;
+                    }
+                }
+                entered.borrow_mut().clear();
+                update_dots();
+                title.set_label(&gettext("Wrong PIN"));
+                crate::haptics::trigger("dialog-error");
+            }
+        };
+
+        let grid = gtk::Grid::builder()
+            .row_spacing(12)
+            .column_spacing(12)
+            .halign(gtk::Align::Center)
+            .build();
+        let keys = [
+            "1", "2", "3", "4", "5", "6", "7", "8", "9", "⌫", "0", "✓",
+        ];
+        for (i, label) in keys.iter().enumerate() {
+            let btn = gtk::Button::builder().label(*label).build();
+            btn.add_css_class("circular");
+            btn.add_css_class("pin-keypad-button");
+            if *label == "✓" {
+                btn.add_css_class("suggested-action");
+            }
+            let entered = entered.clone();
+            let update_dots = update_dots.clone();
+            let check_pin = check_pin.clone();
+            let title = title.clone();
+            let key = *label;
+            btn.connect_clicked(move |_| {
+                crate::haptics::trigger("button-pressed");
+                match key {
+                    "⌫" => {
+                        entered.borrow_mut().pop();
+                        update_dots();
+                    }
+                    "✓" => {
+                        check_pin();
+                    }
+                    d => {
+                        if entered.borrow().len() < 8 {
+                            title.set_label(&gettext("Enter PIN"));
+                            entered.borrow_mut().push_str(d);
+                            update_dots();
+                        }
+                    }
+                }
+            });
+            grid.attach(&btn, (i % 3) as i32, (i / 3) as i32, 1, 1);
+        }
+
+        vbox.append(&icon);
+        vbox.append(&title);
+        vbox.append(&dots);
+        vbox.append(&grid);
+        dialog.set_child(Some(&vbox));
+        dialog.present(Some(self));
     }
 
     fn load_window_size(&self) {

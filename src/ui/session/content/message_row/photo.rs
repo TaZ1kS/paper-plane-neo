@@ -84,7 +84,7 @@ mod imp {
                 }
             });
 
-            // Tap photo to open fullscreen pinch-to-zoom MediaViewer.
+            // Tap photo to open fullscreen pinch-to-zoom MediaViewer gallery (or download if needed).
             let click = gtk::GestureClick::builder().button(1).build();
             let obj = self.obj().clone();
             click.connect_released(move |_, n_press, _, _| {
@@ -92,26 +92,60 @@ mod imp {
                     return;
                 }
                 let imp = obj.imp();
-                let Some(texture) = imp.loaded_texture.borrow().clone() else {
-                    return;
-                };
                 let Some(window) = obj.root().and_downcast::<gtk::Window>() else {
                     return;
                 };
-                let path = imp.loaded_path.borrow().clone();
-                let caption = imp.message.upgrade().and_then(|msg| {
-                    if let tdlib::enums::MessageContent::MessagePhoto(d) = msg.content().0 {
-                        if d.caption.text.is_empty() {
-                            None
-                        } else {
-                            Some(d.caption.text)
-                        }
-                    } else {
-                        None
+                let Some(msg) = imp.message.upgrade() else {
+                    return;
+                };
+                let caption = match msg.content().0 {
+                    tdlib::enums::MessageContent::MessagePhoto(ref d) if !d.caption.text.is_empty() => {
+                        Some(d.caption.text.clone())
                     }
-                });
-                haptics::trigger("button-pressed");
-                ui::MediaViewer::present(&window, &texture, path, caption);
+                    _ => None,
+                };
+
+                if let Some(texture) = imp.loaded_texture.borrow().clone() {
+                    let path = imp.loaded_path.borrow().clone();
+                    haptics::trigger("button-pressed");
+                    if let Some(history) = obj
+                        .ancestor(ui::ChatHistory::static_type())
+                        .and_downcast::<ui::ChatHistory>()
+                    {
+                        if let Some((items, idx)) = history.gallery_items_for(msg.id()) {
+                            ui::MediaViewer::present_gallery(
+                                &window,
+                                items,
+                                idx,
+                                Some(texture),
+                            );
+                            return;
+                        }
+                    }
+                    ui::MediaViewer::present(&window, &texture, path, caption);
+                } else if let tdlib::enums::MessageContent::MessagePhoto(mut d) = msg.content().0 {
+                    let photo_size = d
+                        .photo
+                        .sizes
+                        .iter()
+                        .position(|s| s.r#type == "y")
+                        .map(|p| d.photo.sizes.swap_remove(p))
+                        .or_else(|| d.photo.sizes.pop());
+                    if let Some(sz) = photo_size {
+                        let session = msg.chat_().session_();
+                        let file_id = sz.photo.id;
+                        haptics::trigger("button-pressed");
+                        utils::spawn(clone!(
+                            #[weak]
+                            obj,
+                            #[weak]
+                            session,
+                            async move {
+                                obj.download_photo(file_id, &session, false).await;
+                            }
+                        ));
+                    }
+                }
             });
             self.picture.add_controller(click);
         }
@@ -221,6 +255,7 @@ impl MessagePhoto {
             let file_id = photo_size.photo.id;
             let session = message.chat_().session_();
 
+            let auto_dl = gio::Settings::new(crate::config::APP_ID).boolean("auto-download-photos");
             if utils::is_valid_local_file(&photo_size.photo) {
                 self.load_photo(photo_size.photo.local.path, file_id, session, true);
             } else {
@@ -236,15 +271,17 @@ impl MessagePhoto {
                         .as_ref(),
                 );
 
-                utils::spawn(clone!(
-                    #[weak(rename_to = obj)]
-                    self,
-                    #[weak]
-                    session,
-                    async move {
-                        obj.download_photo(file_id, &session, false).await;
-                    }
-                ));
+                if auto_dl {
+                    utils::spawn(clone!(
+                        #[weak(rename_to = obj)]
+                        self,
+                        #[weak]
+                        session,
+                        async move {
+                            obj.download_photo(file_id, &session, false).await;
+                        }
+                    ));
+                }
             }
         }
     }

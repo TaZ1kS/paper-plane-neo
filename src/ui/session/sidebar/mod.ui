@@ -209,20 +209,41 @@
                 </child>
 
                 <child>
-                  <object class="GtkScrolledWindow">
-                    <property name="vexpand">True</property>
-                    <property name="hscrollbar-policy">never</property>
-
+                  <object class="GtkOverlay">
                     <child>
-                      <object class="PaplSidebarChatList">
-                        <binding name="chat-list">
-                          <lookup name="selected-chat-list">folder_bar</lookup>
-                        </binding>
-                        <property name="selected-chat" bind-source="PaplSidebar" bind-property="selected-chat" bind-flags="sync-create|bidirectional"/>
-                        <property name="compact" bind-source="PaplSidebar" bind-property="compact" bind-flags="sync-create"/>
+                      <object class="GtkScrolledWindow">
+                        <property name="vexpand">True</property>
+                        <property name="hscrollbar-policy">never</property>
+
+                        <child>
+                          <object class="PaplSidebarChatList">
+                            <binding name="chat-list">
+                              <lookup name="selected-chat-list">folder_bar</lookup>
+                            </binding>
+                            <property name="selected-chat" bind-source="PaplSidebar" bind-property="selected-chat" bind-flags="sync-create|bidirectional"/>
+                            <property name="compact" bind-source="PaplSidebar" bind-property="compact" bind-flags="sync-create"/>
+                          </object>
+                        </child>
+
                       </object>
                     </child>
 
+                    <child type="overlay">
+                      <object class="GtkButton">
+                        <property name="halign">end</property>
+                        <property name="valign">end</property>
+                        <property name="margin-end">16</property>
+                        <property name="margin-bottom">16</property>
+                        <property name="icon-name">document-edit-symbolic</property>
+                        <property name="action-name">session.show-contacts</property>
+                        <property name="tooltip-text" translatable="yes">New Chat</property>
+                        <style>
+                          <class name="circular"/>
+                          <class name="suggested-action"/>
+                          <class name="fab-new-chat"/>
+                        </style>
+                      </object>
+                    </child>
                   </object>
                 </child>
 

@@ -32,6 +32,14 @@ mod imp {
         pub(super) subtitle_label: TemplateChild<gtk::Inscription>,
         #[template_child]
         pub(super) info_list: TemplateChild<gtk::ListBox>,
+        #[template_child]
+        pub(super) media_tab_photos: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub(super) media_tab_files: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub(super) media_tab_links: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub(super) shared_content_list: TemplateChild<gtk::ListBox>,
     }
 
     #[glib::object_subclass]
@@ -191,6 +199,214 @@ impl ChatInfoWindow {
                 self.setup_user_info(&secret.user_());
             }
         }
+
+        // Shared media / files / links tabs.
+        let obj = self.clone();
+        imp.media_tab_photos.connect_toggled(move |btn| {
+            if btn.is_active() {
+                obj.load_shared_content(tdlib::enums::SearchMessagesFilter::Photo);
+            }
+        });
+        let obj = self.clone();
+        imp.media_tab_files.connect_toggled(move |btn| {
+            if btn.is_active() {
+                obj.load_shared_content(tdlib::enums::SearchMessagesFilter::Document);
+            }
+        });
+        let obj = self.clone();
+        imp.media_tab_links.connect_toggled(move |btn| {
+            if btn.is_active() {
+                obj.load_shared_content(tdlib::enums::SearchMessagesFilter::Url);
+            }
+        });
+        self.load_shared_content(tdlib::enums::SearchMessagesFilter::Photo);
+    }
+
+    fn load_shared_content(&self, filter: tdlib::enums::SearchMessagesFilter) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let chat_id = chat.id();
+        let session = chat.session_();
+        let client_id = session.client_().id();
+        let list = &*self.imp().shared_content_list;
+        while let Some(child) = list.first_child() {
+            list.remove(&child);
+        }
+        let loading = adw::ActionRow::builder()
+            .title(gettext("Loading…"))
+            .build();
+        list.append(&loading);
+
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            session,
+            async move {
+                let res = tdlib::functions::search_chat_messages(
+                    chat_id,
+                    None,
+                    String::new(),
+                    None,
+                    0,
+                    0,
+                    20,
+                    Some(filter),
+                    client_id,
+                )
+                .await;
+                let list = &*obj.imp().shared_content_list;
+                while let Some(child) = list.first_child() {
+                    list.remove(&child);
+                }
+                let Ok(tdlib::enums::FoundChatMessages::FoundChatMessages(found)) = res else {
+                    return;
+                };
+                if found.messages.is_empty() {
+                    let empty = adw::ActionRow::builder()
+                        .title(gettext("Nothing here yet"))
+                        .build();
+                    list.append(&empty);
+                    return;
+                }
+                for msg in found.messages {
+                    match msg.content {
+                        tdlib::enums::MessageContent::MessagePhoto(mut p) => {
+                            let title = if p.caption.text.is_empty() {
+                                gettext("Photo")
+                            } else {
+                                p.caption.text.clone()
+                            };
+                            let sz = p
+                                .photo
+                                .sizes
+                                .iter()
+                                .position(|s| s.r#type == "y")
+                                .map(|i| p.photo.sizes.swap_remove(i))
+                                .or_else(|| p.photo.sizes.pop());
+                            let row = adw::ActionRow::builder()
+                                .title(title)
+                                .activatable(sz.is_some())
+                                .build();
+                            row.set_title_lines(1);
+                            if let Some(sz) = sz {
+                                let fid = sz.photo.id;
+                                let cap = if p.caption.text.is_empty() {
+                                    None
+                                } else {
+                                    Some(p.caption.text)
+                                };
+                                row.connect_activated(clone!(
+                                    #[weak]
+                                    obj,
+                                    #[weak]
+                                    session,
+                                    move |_| {
+                                        haptics::trigger("button-pressed");
+                                        let cap = cap.clone();
+                                        utils::spawn(clone!(
+                                            #[weak]
+                                            obj,
+                                            #[weak]
+                                            session,
+                                            async move {
+                                                if let Ok(f) = session.download_file(fid).await {
+                                                    if let Ok(tex) =
+                                                        gtk::gdk::Texture::from_filename(
+                                                            &f.local.path,
+                                                        )
+                                                    {
+                                                        crate::ui::MediaViewer::present(
+                                                            obj.upcast_ref(),
+                                                            &tex,
+                                                            Some(f.local.path),
+                                                            cap,
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        ));
+                                    }
+                                ));
+                            }
+                            list.append(&row);
+                        }
+                        tdlib::enums::MessageContent::MessageDocument(d) => {
+                            let size = d.document.document.size.max(d.document.document.expected_size) as u64;
+                            let row = adw::ActionRow::builder()
+                                .title(&d.document.file_name)
+                                .subtitle(glib::format_size(size))
+                                .activatable(true)
+                                .build();
+                            row.set_title_lines(1);
+                            let fid = d.document.document.id;
+                            row.connect_activated(clone!(
+                                #[weak]
+                                obj,
+                                #[weak]
+                                session,
+                                move |_| {
+                                    haptics::trigger("button-pressed");
+                                    utils::spawn(clone!(
+                                        #[weak]
+                                        obj,
+                                        #[weak]
+                                        session,
+                                        async move {
+                                            if let Ok(f) = session.download_file(fid).await {
+                                                let gf = gtk::gio::File::for_path(&f.local.path);
+                                                gtk::FileLauncher::new(Some(&gf)).launch(
+                                                    Some(obj.upcast_ref::<gtk::Window>()),
+                                                    gtk::gio::Cancellable::NONE,
+                                                    |_| {},
+                                                );
+                                            }
+                                        }
+                                    ));
+                                }
+                            ));
+                            list.append(&row);
+                        }
+                        tdlib::enums::MessageContent::MessageText(t) => {
+                            let url = t
+                                .link_preview
+                                .as_ref()
+                                .map(|lp| lp.url.clone())
+                                .or_else(|| {
+                                    t.text
+                                        .text
+                                        .split_whitespace()
+                                        .find(|w| w.starts_with("http://") || w.starts_with("https://"))
+                                        .map(String::from)
+                                });
+                            let row = adw::ActionRow::builder()
+                                .title(t.text.text.replace('\n', " "))
+                                .subtitle(url.as_deref().unwrap_or(""))
+                                .activatable(url.is_some())
+                                .build();
+                            row.set_title_lines(1);
+                            if let Some(u) = url {
+                                row.connect_activated(clone!(
+                                    #[weak]
+                                    obj,
+                                    move |_| {
+                                        haptics::trigger("button-pressed");
+                                        gtk::UriLauncher::new(&u).launch(
+                                            Some(obj.upcast_ref::<gtk::Window>()),
+                                            gtk::gio::Cancellable::NONE,
+                                            |_| {},
+                                        );
+                                    }
+                                ));
+                            }
+                            list.append(&row);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        ));
     }
 
     fn setup_user_info(&self, user: &model::User) {

@@ -128,6 +128,29 @@ mod imp {
                 }
             ));
 
+            // Tap progress bar to seek.
+            let seek_click = gtk::GestureClick::builder().button(1).build();
+            seek_click.connect_released(clone!(
+                #[weak]
+                obj,
+                #[weak]
+                progress,
+                move |_, _, x, _| {
+                    let w = progress.width().max(1) as f64;
+                    let frac = (x / w).clamp(0.0, 1.0);
+                    let media_opt = obj.imp().media_file.borrow().clone();
+                    if let Some(media) = media_opt {
+                        let dur = media.duration();
+                        if dur > 0 {
+                            haptics::trigger("button-pressed");
+                            media.seek((frac * dur as f64) as i64);
+                            progress.set_fraction(frac);
+                        }
+                    }
+                }
+            ));
+            progress.add_controller(seek_click);
+
             self.bubble.replace(Some(bubble));
             self.play_button.replace(Some(play_button));
             self.title_label.replace(Some(title_label));
@@ -299,6 +322,9 @@ impl MessageAudio {
 
         if let Some(media) = imp.media_file.borrow().clone() {
             let next_playing = !media.is_playing();
+            if next_playing {
+                crate::audio_player::register_playing(&media);
+            }
             media.set_playing(next_playing);
             if let Some(btn) = imp.play_button.borrow().as_ref() {
                 btn.set_icon_name(if next_playing {
@@ -353,6 +379,7 @@ impl MessageAudio {
         self.stop_playback();
 
         let media = gtk::MediaFile::for_file(&gio::File::for_path(path));
+        crate::audio_player::register_playing(&media);
         media.set_playing(true);
 
         media.connect_playing_notify(clone!(

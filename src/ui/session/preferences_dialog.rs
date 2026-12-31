@@ -53,7 +53,13 @@ mod imp {
         #[template_child]
         pub(super) autoplay_gifs_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
+        pub(super) auto_download_photos_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub(super) auto_download_videos_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
         pub(super) send_by_enter_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub(super) app_pin_row: TemplateChild<adw::ActionRow>,
         #[template_child]
         pub(super) notify_private_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
@@ -159,6 +165,100 @@ impl From<&ui::Session> for PreferencesDialog {
 
 #[gtk::template_callbacks]
 impl PreferencesDialog {
+    #[template_callback]
+    fn on_app_pin_activated(&self) {
+        let settings = gio::Settings::new(config::APP_ID);
+        let has_pin = !settings.string("app-pin-hash").is_empty();
+
+        let dialog = adw::Dialog::builder()
+            .title(gettext("App PIN Lock"))
+            .content_width(320)
+            .content_height(260)
+            .build();
+        let tv = adw::ToolbarView::new();
+        tv.add_top_bar(&adw::HeaderBar::new());
+
+        let vbox = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
+            .margin_top(16)
+            .margin_bottom(16)
+            .margin_start(16)
+            .margin_end(16)
+            .build();
+
+        let entry = gtk::PasswordEntry::builder()
+            .show_peek_icon(true)
+            .placeholder_text(gettext("Enter 4–8 digit PIN"))
+            .build();
+
+        let save_btn = gtk::Button::builder()
+            .label(if has_pin {
+                gettext("Change PIN")
+            } else {
+                gettext("Enable PIN")
+            })
+            .build();
+        save_btn.add_css_class("suggested-action");
+        save_btn.add_css_class("pill");
+        save_btn.connect_clicked(clone!(
+            #[weak(rename_to = prefs)]
+            self,
+            #[weak]
+            dialog,
+            #[weak]
+            entry,
+            move |_| {
+                let pin = entry.text().trim().to_string();
+                if pin.len() < 4 || pin.len() > 8 || !pin.chars().all(|c| c.is_ascii_digit()) {
+                    prefs.add_toast(adw::Toast::new(&gettext("PIN must be 4–8 digits")));
+                    return;
+                }
+                if let Some(mut hasher) = glib::Checksum::new(glib::ChecksumType::Sha256) {
+                    hasher.update(format!("ppn:{pin}").as_bytes());
+                    if let Some(hash) = hasher.string() {
+                        let s = gio::Settings::new(config::APP_ID);
+                        let _ = s.set_string("app-pin-hash", &hash);
+                        prefs.imp().app_pin_row.set_subtitle(&gettext("Enabled"));
+                        crate::haptics::trigger("button-pressed");
+                        prefs.add_toast(adw::Toast::new(&gettext("App PIN updated")));
+                        dialog.close();
+                    }
+                }
+            }
+        ));
+
+        vbox.append(&entry);
+        vbox.append(&save_btn);
+
+        if has_pin {
+            let disable_btn = gtk::Button::builder()
+                .label(gettext("Remove PIN"))
+                .build();
+            disable_btn.add_css_class("destructive-action");
+            disable_btn.add_css_class("pill");
+            disable_btn.connect_clicked(clone!(
+                #[weak(rename_to = prefs)]
+                self,
+                #[weak]
+                dialog,
+                move |_| {
+                    let s = gio::Settings::new(config::APP_ID);
+                    let _ = s.set_string("app-pin-hash", "");
+                    prefs.imp().app_pin_row.set_subtitle(&gettext("Disabled"));
+                    crate::haptics::trigger("button-pressed");
+                    prefs.add_toast(adw::Toast::new(&gettext("App PIN removed")));
+                    dialog.close();
+                }
+            ));
+            vbox.append(&disable_btn);
+        }
+
+        tv.set_content(Some(&vbox));
+        dialog.set_child(Some(&tv));
+        dialog.present(Some(self));
+    }
+
     #[template_callback]
     fn on_active_sessions_activated(&self) {
         let Some(model) = self.session().model() else {
@@ -315,10 +415,18 @@ impl PreferencesDialog {
             ("swipe-chat-actions", &*imp.swipe_chat_actions_row),
             ("double-tap-react", &*imp.double_tap_react_row),
             ("autoplay-gifs", &*imp.autoplay_gifs_row),
+            ("auto-download-photos", &*imp.auto_download_photos_row),
+            ("auto-download-videos", &*imp.auto_download_videos_row),
             ("send-by-enter", &*imp.send_by_enter_row),
         ] {
             settings.bind(key, row, "active").build();
         }
+        let pin_status = if settings.string("app-pin-hash").is_empty() {
+            gettext("Disabled")
+        } else {
+            gettext("Enabled")
+        };
+        imp.app_pin_row.set_subtitle(&pin_status);
 
         // Font scale combo
         let current_scale = settings.string("font-scale");
