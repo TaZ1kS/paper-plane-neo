@@ -294,4 +294,13 @@ impl ChatHistoryModel {
     pub(crate) fn chat(&self) -> model::Chat {
         self.imp().chat.upgrade().unwrap()
     }
+
+    pub(crate) fn position_of_message(&self, message_id: i64) -> Option<u32> {
+        self.imp()
+            .list
+            .borrow()
+            .iter()
+            .position(|item| item.message().is_some_and(|m| m.id() == message_id))
+            .map(|i| i as u32)
+    }
 }

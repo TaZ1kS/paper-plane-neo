@@ -73,6 +73,16 @@ template $PaplPreferencesDialog : Adw.PreferencesDialog {
         subtitle: _("Swipe left on a message to reply");
       }
 
+      Adw.SwitchRow swipe_to_back_row {
+        title: _("Swipe Back to Chats");
+        subtitle: _("Swipe right in a chat to return to chat list");
+      }
+
+      Adw.SwitchRow swipe_chat_actions_row {
+        title: _("Chat List Swipe Actions");
+        subtitle: _("Swipe left to archive, right to mark read or unread");
+      }
+
       Adw.SwitchRow double_tap_react_row {
         title: _("Double-Tap Reaction");
         subtitle: _("Double-tap a message to react");

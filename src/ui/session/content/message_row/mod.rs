@@ -17,6 +17,7 @@ mod venue;
 mod video;
 mod video_note;
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
@@ -25,6 +26,7 @@ use gettextrs::gettext;
 use glib::clone;
 use gtk::gio;
 use gtk::glib;
+use gtk::graphene;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
@@ -68,6 +70,9 @@ mod imp {
         pub(super) content_handler_id: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) content: RefCell<Option<gtk::Widget>>,
         pub(super) avatar: RefCell<Option<ui::Avatar>>,
+        pub(super) swipe_offset_x: Cell<f32>,
+        pub(super) swipe_threshold_crossed: Cell<bool>,
+        pub(super) snap_animating: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -166,7 +171,19 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for Row {}
+    impl WidgetImpl for Row {
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            let offset = self.swipe_offset_x.get();
+            if offset.abs() > 0.5 {
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(offset, 0.0));
+                self.parent_snapshot(snapshot);
+                snapshot.restore();
+            } else {
+                self.parent_snapshot(snapshot);
+            }
+        }
+    }
 }
 
 glib::wrapper! {
@@ -205,23 +222,86 @@ impl Row {
         {
             return;
         }
-        // Horizontal axis lock (leftward swipe-to-reply).
-        if offset_x < -16.0 && offset_x.abs() > offset_y.abs() * 1.5 {
-            self.set_margin_end((-offset_x).min(64.0) as i32);
+        let imp = self.imp();
+        // Horizontal axis lock (leftward swipe-to-reply) with zero-layout GPU translate.
+        if offset_x < -14.0 && offset_x.abs() > offset_y.abs() * 1.5 {
+            let visual = if offset_x >= -56.0 {
+                offset_x as f32
+            } else {
+                (-56.0 + (offset_x + 56.0) * 0.35).max(-80.0) as f32
+            };
+            imp.swipe_offset_x.set(visual);
+            self.queue_draw();
+
+            if offset_x <= -56.0 {
+                if !imp.swipe_threshold_crossed.replace(true) {
+                    haptics::trigger("button-pressed");
+                    self.add_css_class("swipe-reply-ready");
+                }
+            } else if offset_x > -48.0 && imp.swipe_threshold_crossed.replace(false) {
+                self.remove_css_class("swipe-reply-ready");
+            }
         }
     }
 
     #[template_callback]
     fn on_drag_end(&self, offset_x: f64, offset_y: f64) {
-        self.set_margin_end(0);
-        if self.can_reply_to_message()
+        let imp = self.imp();
+        let triggered = imp.swipe_threshold_crossed.get()
+            || (offset_x <= -56.0 && offset_x.abs() > offset_y.abs() * 1.5);
+        self.animate_swipe_snap_back();
+        if triggered
+            && self.can_reply_to_message()
             && gio::Settings::new(crate::config::APP_ID).boolean("swipe-to-reply")
-            && offset_x <= -56.0
-            && offset_x.abs() > offset_y.abs() * 1.5
         {
-            haptics::trigger("button-pressed");
             self.reply();
         }
+    }
+
+    #[template_callback]
+    fn on_drag_cancel(&self, _sequence: Option<&gtk::gdk::EventSequence>) {
+        self.animate_swipe_snap_back();
+    }
+
+    fn animate_swipe_snap_back(&self) {
+        let imp = self.imp();
+        self.remove_css_class("swipe-reply-ready");
+        imp.swipe_threshold_crossed.set(false);
+
+        let start_offset = imp.swipe_offset_x.get();
+        if start_offset.abs() <= 0.5 {
+            imp.swipe_offset_x.set(0.0);
+            self.queue_draw();
+            return;
+        }
+        if imp.snap_animating.replace(true) {
+            return;
+        }
+
+        let start_time = std::cell::Cell::new(None::<i64>);
+        self.add_tick_callback(move |widget, frame_clock| {
+            let now = frame_clock.frame_time();
+            let t0 = match start_time.get() {
+                Some(t) => t,
+                None => {
+                    start_time.set(Some(now));
+                    now
+                }
+            };
+            let progress = ((now - t0) as f32 / 160_000.0).clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - progress).powi(3);
+            let imp = widget.imp();
+            if progress >= 1.0 {
+                imp.swipe_offset_x.set(0.0);
+                imp.snap_animating.set(false);
+                widget.queue_draw();
+                glib::ControlFlow::Break
+            } else {
+                imp.swipe_offset_x.set(start_offset * (1.0 - eased));
+                widget.queue_draw();
+                glib::ControlFlow::Continue
+            }
+        });
     }
 
     fn extract_message_text(&self) -> String {

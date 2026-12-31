@@ -9,6 +9,8 @@ template $PaplChatInfoWindow : Adw.Window {
   }
 
   default-width: 360;
+  default-height: 540;
+  width-request: 300;
   modal: true;
 
   content: Adw.ToastOverlay toast_overlay {
@@ -18,34 +20,39 @@ template $PaplChatInfoWindow : Adw.Window {
         show-title: false;
       }
 
-      content: Adw.Clamp {
-        child: Box {
-          styles ["main-page"]
+      content: ScrolledWindow {
+        hscrollbar-policy: never;
+        vexpand: true;
 
-          orientation: vertical;
+        child: Adw.Clamp {
+          child: Box {
+            styles ["main-page"]
 
-          $PaplAvatar {
-            size: 128;
-            item: bind template.chat;
-          }
+            orientation: vertical;
 
-          Label name_label {
-            styles ["title-1"]
+            $PaplAvatar {
+              size: 128;
+              item: bind template.chat;
+            }
 
-            wrap: true;
-            justify: center;
-          }
+            Label name_label {
+              styles ["title-1"]
 
-          Inscription subtitle_label {
-            text-overflow: ellipsize_middle;
-            xalign: 0.5;
-          }
+              wrap: true;
+              justify: center;
+            }
 
-          ListBox info_list {
-            styles ["boxed-list"]
+            Inscription subtitle_label {
+              text-overflow: ellipsize_middle;
+              xalign: 0.5;
+            }
 
-            selection-mode: none;
-          }
+            ListBox info_list {
+              styles ["boxed-list"]
+
+              selection-mode: none;
+            }
+          };
         };
       };
     };

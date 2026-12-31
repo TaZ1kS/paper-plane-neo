@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cell::OnceCell;
 use std::sync::OnceLock;
 
@@ -5,12 +6,15 @@ use gettextrs::gettext;
 use glib::clone;
 use glib::closure;
 use gtk::gdk;
+use gtk::gio;
 use gtk::glib;
+use gtk::graphene;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
 use crate::expressions;
+use crate::haptics;
 use crate::model;
 use crate::strings;
 use crate::ui;
@@ -26,6 +30,9 @@ mod imp {
         pub(super) item_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) chat_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) session_signal_group: OnceCell<glib::SignalGroup>,
+        pub(super) swipe_offset_x: Cell<f32>,
+        pub(super) swipe_threshold_crossed: Cell<i8>,
+        pub(super) snap_animating: Cell<bool>,
         #[template_child]
         pub(super) title_label: TemplateChild<gtk::Inscription>,
         #[template_child]
@@ -92,7 +99,67 @@ mod imp {
 
         #[template_callback]
         fn on_long_pressed(&self, x: f64, y: f64) {
+            haptics::trigger("button-pressed");
             self.show_menu(x as i32, y as i32);
+        }
+
+        #[template_callback]
+        fn on_drag_update(&self, offset_x: f64, offset_y: f64) {
+            let obj = self.obj();
+            if !gio::Settings::new(crate::config::APP_ID).boolean("swipe-chat-actions") {
+                return;
+            }
+            if offset_x.abs() > 18.0 && offset_x.abs() > offset_y.abs() * 1.6 {
+                let visual = (offset_x * 0.85).clamp(-84.0, 84.0) as f32;
+                self.swipe_offset_x.set(visual);
+                obj.queue_draw();
+
+                if offset_x <= -72.0 {
+                    if self.swipe_threshold_crossed.get() != -1 {
+                        self.swipe_threshold_crossed.set(-1);
+                        haptics::trigger("button-pressed");
+                        obj.add_css_class("swipe-action-archive");
+                        obj.remove_css_class("swipe-action-read");
+                    }
+                } else if offset_x >= 72.0 {
+                    if self.swipe_threshold_crossed.get() != 1 {
+                        self.swipe_threshold_crossed.set(1);
+                        haptics::trigger("button-pressed");
+                        obj.add_css_class("swipe-action-read");
+                        obj.remove_css_class("swipe-action-archive");
+                    }
+                } else if self.swipe_threshold_crossed.get() != 0 {
+                    self.swipe_threshold_crossed.set(0);
+                    obj.remove_css_class("swipe-action-archive");
+                    obj.remove_css_class("swipe-action-read");
+                }
+            }
+        }
+
+        #[template_callback]
+        fn on_drag_end(&self, _offset_x: f64, _offset_y: f64) {
+            let obj = self.obj();
+            let dir = self.swipe_threshold_crossed.get();
+            obj.animate_swipe_snap_back();
+            if dir == -1 {
+                if let Some(item) = obj.item() {
+                    if !item.chat_().is_own_chat()
+                        && matches!(
+                            item.chat_list_type().0,
+                            tdlib::enums::ChatList::Main | tdlib::enums::ChatList::Archive
+                        )
+                    {
+                        obj.toggle_chat_is_archived();
+                    }
+                }
+            } else if dir == 1 {
+                obj.toggle_chat_marked_as_unread();
+            }
+        }
+
+        #[template_callback]
+        fn on_drag_cancel(&self, _sequence: Option<&gdk::EventSequence>) {
+            self.obj().animate_swipe_snap_back();
         }
 
         fn show_menu(&self, x: i32, y: i32) {
@@ -151,7 +218,19 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for Row {}
+    impl WidgetImpl for Row {
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            let offset = self.swipe_offset_x.get();
+            if offset.abs() > 0.5 {
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(offset, 0.0));
+                self.parent_snapshot(snapshot);
+                snapshot.restore();
+            } else {
+                self.parent_snapshot(snapshot);
+            }
+        }
+    }
 }
 
 glib::wrapper! {
@@ -168,6 +247,48 @@ impl Default for Row {
 impl Row {
     pub(crate) fn new() -> Self {
         glib::Object::new()
+    }
+
+    fn animate_swipe_snap_back(&self) {
+        let imp = self.imp();
+        self.remove_css_class("swipe-action-archive");
+        self.remove_css_class("swipe-action-read");
+        imp.swipe_threshold_crossed.set(0);
+
+        let start_offset = imp.swipe_offset_x.get();
+        if start_offset.abs() <= 0.5 {
+            imp.swipe_offset_x.set(0.0);
+            self.queue_draw();
+            return;
+        }
+        if imp.snap_animating.replace(true) {
+            return;
+        }
+
+        let start_time = Cell::new(None::<i64>);
+        self.add_tick_callback(move |widget, frame_clock| {
+            let now = frame_clock.frame_time();
+            let t0 = match start_time.get() {
+                Some(t) => t,
+                None => {
+                    start_time.set(Some(now));
+                    now
+                }
+            };
+            let progress = ((now - t0) as f32 / 160_000.0).clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - progress).powi(3);
+            let imp = widget.imp();
+            if progress >= 1.0 {
+                imp.swipe_offset_x.set(0.0);
+                imp.snap_animating.set(false);
+                widget.queue_draw();
+                glib::ControlFlow::Break
+            } else {
+                imp.swipe_offset_x.set(start_offset * (1.0 - eased));
+                widget.queue_draw();
+                glib::ControlFlow::Continue
+            }
+        });
     }
 
     pub(crate) fn toggle_chat_is_archived(&self) {

@@ -11,6 +11,7 @@ use gtk::glib;
 use gtk::CompositeTemplate;
 
 use crate::expressions;
+use crate::haptics;
 use crate::i18n::ngettext_f;
 use crate::model;
 use crate::strings;
@@ -129,6 +130,52 @@ impl ChatInfoWindow {
             "label",
             Some(self),
         );
+
+        // Quick Mute Notifications toggle for mobile convenience.
+        if let Some(chat) = self.chat() {
+            let notif = chat.notification_settings().0;
+            let default_muted = match chat.chat_type() {
+                model::ChatType::Private(_) | model::ChatType::Secret(_) => {
+                    chat.session_().private_chats_notification_settings().0.mute_for != 0
+                }
+                model::ChatType::Supergroup(ref sg) if sg.is_channel() => {
+                    chat.session_().channel_chats_notification_settings().0.mute_for != 0
+                }
+                _ => chat.session_().group_chats_notification_settings().0.mute_for != 0,
+            };
+            let is_muted = if notif.use_default_mute_for {
+                default_muted
+            } else {
+                notif.mute_for != 0
+            };
+            let mute_row = adw::SwitchRow::builder()
+                .title(gettext("Mute Notifications"))
+                .active(is_muted)
+                .build();
+            let chat_weak = chat.downgrade();
+            mute_row.connect_active_notify(move |row| {
+                let Some(chat) = chat_weak.upgrade() else {
+                    return;
+                };
+                haptics::trigger("button-pressed");
+                let mut settings = chat.notification_settings().0;
+                settings.use_default_mute_for = false;
+                settings.mute_for = if row.is_active() { i32::MAX / 2 } else { 0 };
+                let chat_id = chat.id();
+                let client_id = chat.session_().client_().id();
+                utils::spawn(async move {
+                    if let Err(e) = tdlib::functions::set_chat_notification_settings(
+                        chat_id, settings, client_id,
+                    )
+                    .await
+                    {
+                        log::warn!("Failed to update chat mute setting: {e:?}");
+                    }
+                });
+            });
+            imp.info_list.append(&mute_row);
+            self.update_info_list_visibility();
+        }
 
         match self.chat().unwrap().chat_type() {
             model::ChatType::Private(user) => {
@@ -302,7 +349,12 @@ impl ChatInfoWindow {
             #[weak(rename_to = obj)]
             self,
             move |action_row| {
-                action_row.clipboard().set_text(&action_row.title());
+                let text = action_row
+                    .subtitle()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| action_row.title());
+                action_row.clipboard().set_text(&text);
+                haptics::trigger("button-pressed");
 
                 let toast = adw::Toast::new(&gettext("Copied to clipboard"));
                 obj.imp().toast_overlay.add_toast(toast);

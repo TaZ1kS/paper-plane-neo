@@ -9,7 +9,32 @@
             <child>
               <object class="AdwHeaderBar">
                 <child type="title">
-                  <object class="AdwWindowTitle" id="window_title"/>
+                  <object class="GtkButton" id="header_info_button">
+                    <property name="action-name">chat-history.view-info</property>
+                    <property name="tooltip-text" translatable="yes">View Info</property>
+                    <style>
+                      <class name="flat"/>
+                      <class name="chat-header-button"/>
+                    </style>
+                    <child>
+                      <object class="GtkBox">
+                        <property name="orientation">horizontal</property>
+                        <property name="spacing">8</property>
+                        <property name="valign">center</property>
+                        <child>
+                          <object class="PaplAvatar" id="header_avatar">
+                            <property name="size">32</property>
+                            <binding name="item">
+                              <lookup name="chat">PaplChatHistory</lookup>
+                            </binding>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="AdwWindowTitle" id="window_title"/>
+                        </child>
+                      </object>
+                    </child>
+                  </object>
                 </child>
                 <child type="end">
                   <object class="GtkToggleButton" id="search_toggle_button">
@@ -47,7 +72,7 @@
           <object class="GtkRevealer" id="pinned_revealer">
             <property name="reveal-child">False</property>
             <child>
-              <object class="GtkBox">
+              <object class="GtkBox" id="pinned_banner">
                 <property name="orientation">horizontal</property>
                 <property name="spacing">8</property>
                 <style>

@@ -67,7 +67,8 @@ chatfolderbar .navigation-tabbar row {
 }
 
 chatfolderbar .navigation-tabbar row chatfolderrow {
-  padding: 6px;
+  min-height: 44px;
+  padding: 6px 10px;
 }
 
 .unread-count {
@@ -189,12 +190,12 @@ messagebubble.outgoing {
 
 messagebubble:not(.outgoing):dir(ltr),
 messagebubble.outgoing:dir(rtl) {
-  margin-right: 38px;
+  margin-right: 24px;
 }
 
 messagebubble.outgoing:dir(ltr),
 messagebubble:not(.outgoing):dir(rtl) {
-  margin-left: 38px;
+  margin-left: 24px;
 }
 
 messagebubble.outgoing link,
@@ -405,6 +406,8 @@ messagesticker messagereply {
 
 messagereply {
   border-spacing: 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
 }
 
 messagereply separator {
@@ -569,7 +572,12 @@ window.oled-black,
 window.oled-black listview.chat-history,
 window.oled-black headerbar,
 window.oled-black .toolbar,
-window.oled-black .pinned-banner {
+window.oled-black .pinned-banner,
+window.oled-black chatfolderbar,
+window.oled-black chatlist,
+window.oled-black chatlist listview,
+window.oled-black searchbar > revealer > box,
+window.oled-black sidebarsearch listview.results-list {
   background-color: #000000;
 }
 
@@ -588,6 +596,57 @@ window.compact-mobile listview.chat-history > row {
 
 window.compact-mobile messagebubble > box {
   padding: 4px 7px;
+}
+
+window.compact-mobile messagebubble:not(.outgoing):dir(ltr),
+window.compact-mobile messagebubble.outgoing:dir(rtl) {
+  margin-right: 14px;
+}
+
+window.compact-mobile messagebubble.outgoing:dir(ltr),
+window.compact-mobile messagebubble:not(.outgoing):dir(rtl) {
+  margin-left: 14px;
+}
+
+/* ===== Mobile Header, Swipe Feedback & Fullscreen Media Viewer ===== */
+.chat-header-button {
+  padding: 2px 10px 2px 4px;
+  border-radius: 9999px;
+}
+
+.swipe-reply-ready messagebubble,
+.swipe-reply-ready messagevideonote {
+  box-shadow: 0 0 0 2px alpha(@accent_bg_color, 0.55);
+}
+
+.swipe-action-archive {
+  background-color: alpha(@orange_4, 0.16);
+  border-radius: 12px;
+}
+
+.swipe-action-read {
+  background-color: alpha(@accent_bg_color, 0.16);
+  border-radius: 12px;
+}
+
+.media-viewer,
+.media-viewer scrolledwindow {
+  background-color: #000000;
+  color: #ffffff;
+}
+
+.media-viewer-osd {
+  background: linear-gradient(to bottom, alpha(black, 0.7), alpha(black, 0.0));
+  color: #ffffff;
+  border-radius: 16px;
+  padding: 4px;
+}
+
+.media-viewer-caption {
+  background-color: alpha(black, 0.65);
+  color: #ffffff;
+  border-radius: 14px;
+  padding: 8px 14px;
 }
 
 window.font-small messagebubble {

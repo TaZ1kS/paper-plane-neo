@@ -13,6 +13,7 @@ use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
 use crate::expressions;
+use crate::haptics;
 use crate::i18n::gettext_f;
 use crate::model;
 use crate::strings;
@@ -649,6 +650,7 @@ impl ChatActionBar {
                 };
 
                 // Send the message
+                haptics::trigger("button-pressed");
                 let result =
                     tdlib::functions::send_message(chat_id, None, reply_to, None, message, client_id)
                         .await;
@@ -981,10 +983,12 @@ impl ChatActionBar {
 
     pub(crate) fn reply_to_message_id(&self, id: MessageId) {
         self.set_state(ChatActionBarState::Replying(id));
+        self.imp().message_entry.grab_focus();
     }
 
     pub(crate) fn edit_message_id(&self, id: MessageId) {
         self.set_state(ChatActionBarState::Editing(id));
+        self.imp().message_entry.grab_focus();
     }
 
     fn update_stack_page(&self) {

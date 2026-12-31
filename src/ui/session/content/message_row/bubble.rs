@@ -177,7 +177,7 @@ impl MessageBubble {
             if message.is_outgoing() {
                 None
             } else {
-                Some(message.forward_info().unwrap().origin().id())
+                message.forward_info().map(|fi| fi.origin().id())
             }
         } else if message.is_outgoing() {
             if matches!(message.sender(), model::MessageSender::Chat(_)) {

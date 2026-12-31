@@ -10,6 +10,7 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
+use crate::haptics;
 use crate::model;
 use crate::types::MessageId;
 use crate::ui;
@@ -25,6 +26,8 @@ mod imp {
         pub(super) binding: RefCell<Option<gtk::ExpressionWatch>>,
         pub(super) handler_id: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) message: glib::WeakRef<model::Message>,
+        pub(super) loaded_path: RefCell<Option<String>>,
+        pub(super) loaded_texture: RefCell<Option<gdk::Texture>>,
         #[template_child]
         pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
         #[template_child]
@@ -80,6 +83,37 @@ mod imp {
                     obj.update_photo(&msg);
                 }
             });
+
+            // Tap photo to open fullscreen pinch-to-zoom MediaViewer.
+            let click = gtk::GestureClick::builder().button(1).build();
+            let obj = self.obj().clone();
+            click.connect_released(move |_, n_press, _, _| {
+                if n_press != 1 {
+                    return;
+                }
+                let imp = obj.imp();
+                let Some(texture) = imp.loaded_texture.borrow().clone() else {
+                    return;
+                };
+                let Some(window) = obj.root().and_downcast::<gtk::Window>() else {
+                    return;
+                };
+                let path = imp.loaded_path.borrow().clone();
+                let caption = imp.message.upgrade().and_then(|msg| {
+                    if let tdlib::enums::MessageContent::MessagePhoto(d) = msg.content().0 {
+                        if d.caption.text.is_empty() {
+                            None
+                        } else {
+                            Some(d.caption.text)
+                        }
+                    } else {
+                        None
+                    }
+                });
+                haptics::trigger("button-pressed");
+                ui::MediaViewer::present(&window, &texture, path, caption);
+            });
+            self.picture.add_controller(click);
         }
 
         fn dispose(&self) {
@@ -121,6 +155,8 @@ impl ui::MessageBaseExt for MessagePhoto {
             old_message.disconnect(handler_id);
         }
 
+        imp.loaded_path.replace(None);
+        imp.loaded_texture.replace(None);
         imp.message.set(Some(message));
 
         imp.message_bubble.update_from_message(message, true);
@@ -243,6 +279,7 @@ impl MessagePhoto {
                 #[weak]
                 session,
                 async move {
+                    let path_for_viewer = path.clone();
                     let result = gio::spawn_blocking(move || utils::decode_image_from_path(&path))
                         .await
                         .unwrap();
@@ -255,6 +292,10 @@ impl MessagePhoto {
                     if obj.message_id().filter(|id| *id == message_id).is_some() {
                         match result {
                             Ok(texture) => {
+                                obj.imp().loaded_path.replace(Some(path_for_viewer));
+                                obj.imp()
+                                    .loaded_texture
+                                    .replace(Some(texture.clone().upcast()));
                                 obj.imp().picture.set_aspect_ratio(utils::safe_aspect_ratio(
                                     texture.width(),
                                     texture.height(),

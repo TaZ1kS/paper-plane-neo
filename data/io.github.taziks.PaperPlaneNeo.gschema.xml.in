@@ -66,6 +66,16 @@
       <summary>Swipe to Reply</summary>
       <description>Allow swiping left on a message to reply</description>
     </key>
+    <key name="swipe-to-back" type="b">
+      <default>true</default>
+      <summary>Swipe Back to Chats</summary>
+      <description>Allow swiping right inside a chat to return to the chat list</description>
+    </key>
+    <key name="swipe-chat-actions" type="b">
+      <default>true</default>
+      <summary>Chat List Swipe Actions</summary>
+      <description>Swipe left on a chat row to archive/unarchive and right to toggle read/unread</description>
+    </key>
     <key name="double-tap-react" type="b">
       <default>true</default>
       <summary>Double-Tap Quick Reaction</summary>

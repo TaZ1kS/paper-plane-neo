@@ -11,10 +11,14 @@ use gettextrs::gettext;
 use glib::clone;
 use gtk::gio;
 use gtk::glib;
+use gtk::graphene;
 use gtk::CompositeTemplate;
 
 use crate::expressions;
+use crate::haptics;
+use crate::i18n::ngettext_f;
 use crate::model;
+use crate::strings;
 use crate::ui;
 use crate::utils;
 
@@ -36,6 +40,14 @@ mod imp {
         pub(super) viewed_message_ids: RefCell<HashSet<i64>>,
         pub(super) viewed_message_ids_changed: Cell<bool>,
         pub(super) viewed_flush_scheduled: Cell<bool>,
+        pub(super) pinned_message_id: Cell<i64>,
+        pub(super) back_swipe_offset_x: Cell<f32>,
+        pub(super) back_swipe_threshold_crossed: Cell<bool>,
+        pub(super) back_snap_animating: Cell<bool>,
+        pub(super) chat_subtitle_signals: OnceCell<glib::SignalGroup>,
+        pub(super) user_subtitle_signals: OnceCell<glib::SignalGroup>,
+        pub(super) basic_group_subtitle_signals: OnceCell<glib::SignalGroup>,
+        pub(super) supergroup_subtitle_signals: OnceCell<glib::SignalGroup>,
         #[template_child]
         pub(super) window_title: TemplateChild<adw::WindowTitle>,
         #[template_child]
@@ -57,6 +69,8 @@ mod imp {
         #[template_child]
         pub(super) pinned_revealer: TemplateChild<gtk::Revealer>,
         #[template_child]
+        pub(super) pinned_banner: TemplateChild<gtk::Box>,
+        #[template_child]
         pub(super) pinned_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub(super) pinned_close_button: TemplateChild<gtk::Button>,
@@ -75,6 +89,7 @@ mod imp {
                 widget.open_info_dialog();
             });
             klass.install_action("chat-history.scroll-down", None, move |widget, _, _| {
+                haptics::trigger("button-pressed");
                 widget.scroll_down();
             });
             klass.install_action(
@@ -151,6 +166,72 @@ mod imp {
             let obj = self.obj();
 
             obj.setup_expressions();
+            obj.create_subtitle_signal_groups();
+
+            // Swipe right in chat history to return to the chat list on mobile.
+            let back_drag = gtk::GestureDrag::builder().touch_only(true).build();
+            back_drag.connect_drag_update(clone!(
+                #[weak]
+                obj,
+                move |_, offset_x, offset_y| {
+                    if !gio::Settings::new(crate::config::APP_ID).boolean("swipe-to-back") {
+                        return;
+                    }
+                    let imp = obj.imp();
+                    if offset_x > 20.0 && offset_x > offset_y.abs() * 1.6 {
+                        imp.back_swipe_offset_x
+                            .set((offset_x * 0.45).min(64.0) as f32);
+                        obj.queue_draw();
+                        if offset_x >= 72.0 && !imp.back_swipe_threshold_crossed.replace(true) {
+                            haptics::trigger("button-pressed");
+                        }
+                    } else if offset_x < 10.0 && imp.back_swipe_offset_x.get() > 0.0 {
+                        imp.back_swipe_offset_x.set(0.0);
+                        imp.back_swipe_threshold_crossed.set(false);
+                        obj.queue_draw();
+                    }
+                }
+            ));
+            back_drag.connect_drag_end(clone!(
+                #[weak]
+                obj,
+                move |_, offset_x, offset_y| {
+                    let triggered = obj.imp().back_swipe_threshold_crossed.get()
+                        || (offset_x >= 72.0 && offset_x > offset_y.abs() * 1.5);
+                    let enabled =
+                        gio::Settings::new(crate::config::APP_ID).boolean("swipe-to-back");
+                    if triggered && enabled {
+                        obj.imp().back_swipe_offset_x.set(0.0);
+                        obj.imp().back_swipe_threshold_crossed.set(false);
+                        obj.queue_draw();
+                        let _ = obj.activate_action("session.go-back", None);
+                    } else {
+                        obj.animate_back_swipe_snap_back();
+                    }
+                }
+            ));
+            back_drag.connect_cancel(clone!(
+                #[weak]
+                obj,
+                move |_, _| {
+                    obj.animate_back_swipe_snap_back();
+                }
+            ));
+            self.scrolled_window.add_controller(back_drag);
+
+            // Tap pinned banner to jump to the pinned message.
+            let pinned_click = gtk::GestureClick::builder().button(1).build();
+            pinned_click.connect_released(clone!(
+                #[weak]
+                obj,
+                move |_, _, _, _| {
+                    let pinned_id = obj.imp().pinned_message_id.get();
+                    if pinned_id != 0 {
+                        obj.scroll_to_message(pinned_id);
+                    }
+                }
+            ));
+            self.pinned_banner.add_controller(pinned_click);
 
             let adj = self.list_view.vadjustment().unwrap();
             adj.connect_value_changed(clone!(
@@ -280,6 +361,18 @@ mod imp {
     }
 
     impl WidgetImpl for ChatHistory {
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            let offset = self.back_swipe_offset_x.get();
+            if offset > 0.5 {
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(offset, 0.0));
+                self.parent_snapshot(snapshot);
+                snapshot.restore();
+            } else {
+                self.parent_snapshot(snapshot);
+            }
+        }
+
         fn direction_changed(&self, previous_direction: gtk::TextDirection) {
             let obj = self.obj();
 
@@ -327,8 +420,211 @@ impl ChatHistory {
         );
     }
 
+    fn create_subtitle_signal_groups(&self) {
+        let imp = self.imp();
+
+        let chat_group = glib::SignalGroup::new::<model::Chat>();
+        chat_group.connect_notify_local(
+            Some("actions"),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| obj.update_header_subtitle()
+            ),
+        );
+        let _ = imp.chat_subtitle_signals.set(chat_group);
+
+        let user_group = glib::SignalGroup::new::<model::User>();
+        user_group.connect_notify_local(
+            Some("status"),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| obj.update_header_subtitle()
+            ),
+        );
+        let _ = imp.user_subtitle_signals.set(user_group);
+
+        let bg_group = glib::SignalGroup::new::<model::BasicGroup>();
+        bg_group.connect_notify_local(
+            Some("member-count"),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| obj.update_header_subtitle()
+            ),
+        );
+        let _ = imp.basic_group_subtitle_signals.set(bg_group);
+
+        let sg_group = glib::SignalGroup::new::<model::Supergroup>();
+        sg_group.connect_notify_local(
+            Some("member-count"),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| obj.update_header_subtitle()
+            ),
+        );
+        let _ = imp.supergroup_subtitle_signals.set(sg_group);
+    }
+
+    fn update_header_subtitle(&self) {
+        let imp = self.imp();
+        let Some(chat) = self.chat() else {
+            imp.window_title.set_subtitle("");
+            return;
+        };
+
+        if let Some(action) = chat.actions().last() {
+            imp.window_title.set_subtitle(&strings::chat_action(&action));
+            return;
+        }
+        if chat.is_own_chat() {
+            imp.window_title.set_subtitle("");
+            return;
+        }
+
+        let subtitle = match chat.chat_type() {
+            model::ChatType::Private(user) => {
+                if matches!(user.user_type().0, tdlib::enums::UserType::Bot(_)) {
+                    gettext("bot")
+                } else {
+                    strings::user_status(&user.status().0)
+                }
+            }
+            model::ChatType::Secret(secret) => {
+                let user = secret.user_();
+                if matches!(user.user_type().0, tdlib::enums::UserType::Bot(_)) {
+                    gettext("bot")
+                } else {
+                    strings::user_status(&user.status().0)
+                }
+            }
+            model::ChatType::BasicGroup(bg) => {
+                let count = bg.member_count().max(0) as u32;
+                ngettext_f(
+                    "{num} member",
+                    "{num} members",
+                    count,
+                    &[("num", &count.to_string())],
+                )
+            }
+            model::ChatType::Supergroup(sg) => {
+                let count = sg.member_count().max(0) as u32;
+                if sg.is_channel() {
+                    ngettext_f(
+                        "{num} subscriber",
+                        "{num} subscribers",
+                        count,
+                        &[("num", &count.to_string())],
+                    )
+                } else {
+                    ngettext_f(
+                        "{num} member",
+                        "{num} members",
+                        count,
+                        &[("num", &count.to_string())],
+                    )
+                }
+            }
+        };
+        imp.window_title.set_subtitle(&subtitle);
+    }
+
+    fn animate_back_swipe_snap_back(&self) {
+        let imp = self.imp();
+        imp.back_swipe_threshold_crossed.set(false);
+        let start_offset = imp.back_swipe_offset_x.get();
+        if start_offset.abs() <= 0.5 {
+            imp.back_swipe_offset_x.set(0.0);
+            self.queue_draw();
+            return;
+        }
+        if imp.back_snap_animating.replace(true) {
+            return;
+        }
+
+        let start_time = Cell::new(None::<i64>);
+        self.add_tick_callback(move |widget, frame_clock| {
+            let now = frame_clock.frame_time();
+            let t0 = match start_time.get() {
+                Some(t) => t,
+                None => {
+                    start_time.set(Some(now));
+                    now
+                }
+            };
+            let progress = ((now - t0) as f32 / 150_000.0).clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - progress).powi(3);
+            let imp = widget.imp();
+            if progress >= 1.0 {
+                imp.back_swipe_offset_x.set(0.0);
+                imp.back_snap_animating.set(false);
+                widget.queue_draw();
+                glib::ControlFlow::Break
+            } else {
+                imp.back_swipe_offset_x.set(start_offset * (1.0 - eased));
+                widget.queue_draw();
+                glib::ControlFlow::Continue
+            }
+        });
+    }
+
+    pub(crate) fn scroll_to_message(&self, target_id: i64) {
+        let imp = self.imp();
+        let Some(model) = imp.model.borrow().clone() else {
+            return;
+        };
+        if let Some(pos) = model.position_of_message(target_id) {
+            haptics::trigger("button-pressed");
+            self.set_sticky(false);
+            imp.list_view
+                .scroll_to(pos, gtk::ListScrollFlags::FOCUS, None);
+            return;
+        }
+
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            model,
+            async move {
+                for _ in 0..6 {
+                    match model.load_older_messages(40).await {
+                        Ok(true) => {
+                            if let Some(pos) = model.position_of_message(target_id) {
+                                haptics::trigger("button-pressed");
+                                obj.set_sticky(false);
+                                obj.imp().list_view.scroll_to(
+                                    pos,
+                                    gtk::ListScrollFlags::FOCUS,
+                                    None,
+                                );
+                                return;
+                            }
+                        }
+                        Ok(false) => {
+                            obj.imp().has_more_history.set(false);
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if let Some(overlay) = obj
+                    .ancestor(adw::ToastOverlay::static_type())
+                    .and_downcast::<adw::ToastOverlay>()
+                {
+                    overlay.add_toast(adw::Toast::new(&gettext(
+                        "Message not found in loaded history",
+                    )));
+                }
+            }
+        ));
+    }
+
     fn open_info_dialog(&self) {
         if let Some(chat) = self.chat() {
+            haptics::trigger("button-pressed");
             ui::ChatInfoWindow::new(&self.parent_window(), &chat).present();
         }
     }
@@ -611,6 +907,24 @@ impl ChatHistory {
         }
 
         imp.chat.set(chat);
+
+        if let Some(g) = imp.chat_subtitle_signals.get() {
+            g.set_target(chat);
+        }
+        let user = chat.and_then(|c| c.chat_type().user());
+        if let Some(g) = imp.user_subtitle_signals.get() {
+            g.set_target(user.as_ref());
+        }
+        let basic_group = chat.and_then(|c| c.chat_type().basic_group().cloned());
+        if let Some(g) = imp.basic_group_subtitle_signals.get() {
+            g.set_target(basic_group.as_ref());
+        }
+        let supergroup = chat.and_then(|c| c.chat_type().supergroup().cloned());
+        if let Some(g) = imp.supergroup_subtitle_signals.get() {
+            g.set_target(supergroup.as_ref());
+        }
+        self.update_header_subtitle();
+
         self.notify("chat");
     }
 
@@ -648,6 +962,7 @@ impl ChatHistory {
 
     fn fetch_pinned_message(&self, chat: &model::Chat) {
         let imp = self.imp();
+        imp.pinned_message_id.set(0);
         imp.pinned_revealer.set_reveal_child(false);
         let chat_id = chat.id();
         let client_id = chat.session_().client_().id();
@@ -670,6 +985,7 @@ impl ChatHistory {
                 .await;
                 if let Ok(tdlib::enums::FoundChatMessages::FoundChatMessages(found)) = res {
                     if let Some(msg) = found.messages.into_iter().next() {
+                        let msg_id = msg.id;
                         let preview = match msg.content {
                             tdlib::enums::MessageContent::MessageText(t) => t.text.text,
                             tdlib::enums::MessageContent::MessagePhoto(p) => {
@@ -693,6 +1009,7 @@ impl ChatHistory {
                         };
                         let one_line = preview.replace('\n', " ");
                         let imp = obj.imp();
+                        imp.pinned_message_id.set(msg_id);
                         imp.pinned_label.set_label(&one_line);
                         imp.pinned_revealer.set_reveal_child(true);
                     }
@@ -744,6 +1061,7 @@ impl ChatHistory {
                         return;
                     }
                     for msg in found.messages {
+                        let msg_id = msg.id;
                         let snippet = match msg.content {
                             tdlib::enums::MessageContent::MessageText(t) => t.text.text,
                             tdlib::enums::MessageContent::MessagePhoto(p) => p.caption.text,
@@ -755,8 +1073,19 @@ impl ChatHistory {
                         };
                         let row = adw::ActionRow::builder()
                             .title(snippet.replace('\n', " "))
+                            .activatable(true)
                             .build();
                         row.set_title_lines(1);
+                        row.connect_activated(clone!(
+                            #[weak]
+                            obj,
+                            move |_| {
+                                let imp = obj.imp();
+                                imp.search_results_revealer.set_reveal_child(false);
+                                imp.search_bar.set_search_mode(false);
+                                obj.scroll_to_message(msg_id);
+                            }
+                        ));
                         list.append(&row);
                     }
                     imp.search_results_revealer.set_reveal_child(true);

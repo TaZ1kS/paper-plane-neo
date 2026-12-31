@@ -38,6 +38,7 @@ pub(crate) use self::session::ContactsWindow;
 pub(crate) use self::session::Content;
 pub(crate) use self::session::EventRow;
 pub(crate) use self::session::MediaPicture;
+pub(crate) use self::session::MediaViewer;
 pub(crate) use self::session::MessageAnimation;
 pub(crate) use self::session::MessageAudio;
 pub(crate) use self::session::MessageBase;

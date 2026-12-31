@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cell::RefCell;
 
 use gettextrs::gettext;
@@ -12,6 +13,7 @@ use gtk::CompositeTemplate;
 
 use crate::model;
 use crate::strings;
+use crate::ui;
 use crate::utils;
 
 mod imp {
@@ -23,6 +25,7 @@ mod imp {
     pub(crate) struct MessageReply {
         pub(super) sender_color_class: RefCell<Option<String>>,
         pub(super) bindings: RefCell<Vec<gtk::ExpressionWatch>>,
+        pub(super) replied_message_id: Cell<i64>,
 
         #[property(get, set, construct_only)]
         pub(super) message: glib::WeakRef<model::Message>,
@@ -70,6 +73,26 @@ mod imp {
             self.message_label.set_label(&gettext("Loading…"));
 
             let obj = self.obj();
+            // Tap reply preview to jump to the original message.
+            let click = gtk::GestureClick::builder().button(1).build();
+            click.connect_released(clone!(
+                #[weak]
+                obj,
+                move |gesture, _, _, _| {
+                    let target_id = obj.imp().replied_message_id.get();
+                    if target_id != 0 {
+                        if let Some(chat_history) = obj
+                            .ancestor(ui::ChatHistory::static_type())
+                            .and_downcast::<ui::ChatHistory>()
+                        {
+                            gesture.set_state(gtk::EventSequenceState::Claimed);
+                            chat_history.scroll_to_message(target_id);
+                        }
+                    }
+                }
+            ));
+            obj.add_controller(click);
+
             utils::spawn(clone!(
                 #[weak]
                 obj,
@@ -105,6 +128,7 @@ impl MessageReply {
 
         match message.reply_to().unwrap().0 {
             tdlib::enums::MessageReplyTo::Message(reply_to) => {
+                imp.replied_message_id.set(reply_to.message_id);
                 let chat = if reply_to.chat_id != 0 {
                     message.chat_().session_().chat(reply_to.chat_id)
                 } else {
@@ -113,12 +137,11 @@ impl MessageReply {
 
                 match chat.fetch_message(reply_to.message_id).await {
                     Ok(message) => self.update_from_message(&message, is_outgoing),
-                    Err(_) => imp.message_label.set_label("Deleted message"),
+                    Err(_) => imp.message_label.set_label(&gettext("Deleted message")),
                 };
             }
             tdlib::enums::MessageReplyTo::Story(_) => {
-                // TODO: Implement story replies
-                unimplemented!()
+                imp.message_label.set_label(&gettext("Story"));
             }
         };
     }

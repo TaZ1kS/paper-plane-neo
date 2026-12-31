@@ -24,6 +24,7 @@ pub(crate) use self::content::ChatInfoWindow;
 pub(crate) use self::content::Content;
 pub(crate) use self::content::EventRow;
 pub(crate) use self::content::MediaPicture;
+pub(crate) use self::content::MediaViewer;
 pub(crate) use self::content::MessageAnimation;
 pub(crate) use self::content::MessageAudio;
 pub(crate) use self::content::MessageBase;
@@ -134,6 +135,12 @@ mod imp {
             );
             klass.install_action("session.paste", None, move |widget, _, _| {
                 widget.handle_paste_action();
+            });
+            klass.install_action("session.go-back", None, move |widget, _, _| {
+                let split_view = &widget.imp().split_view;
+                if split_view.is_collapsed() && split_view.shows_content() {
+                    split_view.set_show_content(false);
+                }
             });
         }
 

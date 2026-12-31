@@ -43,6 +43,10 @@ mod imp {
         #[template_child]
         pub(super) swipe_to_reply_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
+        pub(super) swipe_to_back_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub(super) swipe_chat_actions_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
         pub(super) double_tap_react_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
         pub(super) quick_reaction_row: TemplateChild<adw::ComboRow>,
@@ -307,6 +311,8 @@ impl PreferencesDialog {
             ("animated-background", &*imp.animated_background_row),
             ("haptics-enabled", &*imp.haptics_row),
             ("swipe-to-reply", &*imp.swipe_to_reply_row),
+            ("swipe-to-back", &*imp.swipe_to_back_row),
+            ("swipe-chat-actions", &*imp.swipe_chat_actions_row),
             ("double-tap-react", &*imp.double_tap_react_row),
             ("autoplay-gifs", &*imp.autoplay_gifs_row),
             ("send-by-enter", &*imp.send_by_enter_row),
