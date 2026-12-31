@@ -3,39 +3,7 @@ using Gtk 4.0;
 menu model {
   section {
     item {
-      label: _("👍");
-      action: "message-row.react";
-      target: "👍";
-    }
-    item {
-      label: _("❤️");
-      action: "message-row.react";
-      target: "❤️";
-    }
-    item {
-      label: _("🔥");
-      action: "message-row.react";
-      target: "🔥";
-    }
-    item {
-      label: _("😂");
-      action: "message-row.react";
-      target: "😂";
-    }
-    item {
-      label: _("😮");
-      action: "message-row.react";
-      target: "😮";
-    }
-    item {
-      label: _("😢");
-      action: "message-row.react";
-      target: "😢";
-    }
-    item {
-      label: _("🙏");
-      action: "message-row.react";
-      target: "🙏";
+      custom: "reactions";
     }
   }
 
@@ -43,6 +11,12 @@ menu model {
     item {
       label: _("_Reply");
       action: "message-row.reply";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Forward");
+      action: "message-row.forward";
       hidden-when: "action-disabled";
     }
 
@@ -55,12 +29,6 @@ menu model {
     item {
       label: _("_Select Text");
       action: "message-row.select-text";
-      hidden-when: "action-disabled";
-    }
-
-    item {
-      label: _("_Forward");
-      action: "message-row.forward";
       hidden-when: "action-disabled";
     }
 
@@ -83,14 +51,16 @@ menu model {
     }
 
     item {
-      label: _("_Edit");
-      action: "message-row.edit";
+      label: _("Open");
+      action: "message-row.open";
       hidden-when: "action-disabled";
     }
+  }
 
+  section {
     item {
-      label: _("Delete for Ever_yone");
-      action: "message-row.revoke-delete";
+      label: _("_Edit");
+      action: "message-row.edit";
       hidden-when: "action-disabled";
     }
 
@@ -101,8 +71,8 @@ menu model {
     }
 
     item {
-      label: _("Open");
-      action: "message-row.open";
+      label: _("Delete for Ever_yone");
+      action: "message-row.revoke-delete";
       hidden-when: "action-disabled";
     }
   }

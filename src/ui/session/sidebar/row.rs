@@ -32,6 +32,9 @@ mod imp {
         pub(super) swipe_offset_x: Cell<f32>,
         pub(super) swipe_threshold_crossed: Cell<i8>,
         pub(super) snap_animating: Cell<bool>,
+        pub(super) drag_axis_lock: Cell<i8>,
+        #[template_child]
+        pub(super) drag_gesture: TemplateChild<gtk::GestureDrag>,
         #[template_child]
         pub(super) title_label: TemplateChild<gtk::Inscription>,
         #[template_child]
@@ -103,43 +106,69 @@ mod imp {
         }
 
         #[template_callback]
+        fn on_drag_begin(&self, _x: f64, _y: f64) {
+            self.drag_axis_lock.set(0);
+        }
+
+        #[template_callback]
         fn on_drag_update(&self, offset_x: f64, offset_y: f64) {
             let obj = self.obj();
             if !utils::app_settings().boolean("swipe-chat-actions") {
+                self.drag_gesture.set_state(gtk::EventSequenceState::Denied);
                 return;
             }
-            if offset_x.abs() > 18.0 && offset_x.abs() > offset_y.abs() * 1.6 {
-                let visual = (offset_x * 0.85).clamp(-84.0, 84.0) as f32;
-                self.swipe_offset_x.set(visual);
-                obj.queue_draw();
+            let lock = self.drag_axis_lock.get();
+            if lock == -1 {
+                return;
+            }
+            if lock == 0 {
+                if offset_x.abs() > 16.0 && offset_x.abs() > offset_y.abs() * 1.5 {
+                    self.drag_axis_lock.set(1);
+                    // Claim sequence so ListView doesn't open the chat on release.
+                    self.drag_gesture
+                        .set_state(gtk::EventSequenceState::Claimed);
+                } else if offset_y.abs() > 14.0 {
+                    self.drag_axis_lock.set(-1);
+                    self.drag_gesture.set_state(gtk::EventSequenceState::Denied);
+                    return;
+                } else {
+                    return;
+                }
+            }
+            let visual = (offset_x * 0.85).clamp(-84.0, 84.0) as f32;
+            self.swipe_offset_x.set(visual);
+            obj.queue_draw();
 
-                if offset_x <= -72.0 {
-                    if self.swipe_threshold_crossed.get() != -1 {
-                        self.swipe_threshold_crossed.set(-1);
-                        haptics::trigger("button-pressed");
-                        obj.add_css_class("swipe-action-archive");
-                        obj.remove_css_class("swipe-action-read");
-                    }
-                } else if offset_x >= 72.0 {
-                    if self.swipe_threshold_crossed.get() != 1 {
-                        self.swipe_threshold_crossed.set(1);
-                        haptics::trigger("button-pressed");
-                        obj.add_css_class("swipe-action-read");
-                        obj.remove_css_class("swipe-action-archive");
-                    }
-                } else if self.swipe_threshold_crossed.get() != 0 {
-                    self.swipe_threshold_crossed.set(0);
-                    obj.remove_css_class("swipe-action-archive");
+            if offset_x <= -72.0 {
+                if self.swipe_threshold_crossed.get() != -1 {
+                    self.swipe_threshold_crossed.set(-1);
+                    haptics::trigger("button-pressed");
+                    obj.add_css_class("swipe-action-archive");
                     obj.remove_css_class("swipe-action-read");
                 }
+            } else if offset_x >= 72.0 {
+                if self.swipe_threshold_crossed.get() != 1 {
+                    self.swipe_threshold_crossed.set(1);
+                    haptics::trigger("button-pressed");
+                    obj.add_css_class("swipe-action-read");
+                    obj.remove_css_class("swipe-action-archive");
+                }
+            } else if self.swipe_threshold_crossed.get() != 0 {
+                self.swipe_threshold_crossed.set(0);
+                obj.remove_css_class("swipe-action-archive");
+                obj.remove_css_class("swipe-action-read");
             }
         }
 
         #[template_callback]
         fn on_drag_end(&self, _offset_x: f64, _offset_y: f64) {
             let obj = self.obj();
+            let was_locked = self.drag_axis_lock.replace(0) == 1;
             let dir = self.swipe_threshold_crossed.get();
             obj.animate_swipe_snap_back();
+            if !was_locked {
+                return;
+            }
             if dir == -1 {
                 if let Some(item) = obj.item() {
                     if !item.chat_().is_own_chat()
@@ -158,6 +187,7 @@ mod imp {
 
         #[template_callback]
         fn on_drag_cancel(&self, _sequence: Option<&gdk::EventSequence>) {
+            self.drag_axis_lock.set(0);
             self.obj().animate_swipe_snap_back();
         }
 
@@ -226,23 +256,31 @@ mod imp {
                 let h = obj.height() as f32;
                 let progress = (offset.abs() / 72.0).clamp(0.0, 1.0);
                 let size = 20.0 + 14.0 * progress;
-                let (rect, color) = if offset < 0.0 {
+                let (cx, color, icon_name) = if offset < 0.0 {
                     // Left swipe: orange Archive pill.
                     (
-                        graphene::Rect::new(w - size - 14.0, (h - size) * 0.5, size, size),
-                        gdk::RGBA::new(0.95, 0.55, 0.15, 0.30 + 0.65 * progress),
+                        w - size * 0.5 - 14.0,
+                        gdk::RGBA::new(0.95, 0.55, 0.15, 0.32 + 0.65 * progress),
+                        "folder-download-symbolic",
                     )
                 } else {
                     // Right swipe: blue Read/Unread pill.
                     (
-                        graphene::Rect::new(14.0, (h - size) * 0.5, size, size),
-                        gdk::RGBA::new(0.21, 0.52, 0.89, 0.30 + 0.65 * progress),
+                        14.0 + size * 0.5,
+                        gdk::RGBA::new(0.21, 0.52, 0.89, 0.32 + 0.65 * progress),
+                        "object-select-symbolic",
                     )
                 };
-                let rounded = gtk::gsk::RoundedRect::from_rect(rect, size * 0.5);
-                snapshot.push_rounded_clip(&rounded);
-                snapshot.append_color(&color, &rect);
-                snapshot.pop();
+                utils::snapshot_swipe_pill(
+                    &*obj,
+                    snapshot,
+                    cx,
+                    h * 0.5,
+                    size,
+                    color,
+                    icon_name,
+                    0.35 + 0.65 * progress,
+                );
 
                 snapshot.save();
                 snapshot.translate(&graphene::Point::new(offset, 0.0));

@@ -49,6 +49,7 @@ mod imp {
         pub(super) back_swipe_offset_x: Cell<f32>,
         pub(super) back_swipe_threshold_crossed: Cell<bool>,
         pub(super) back_snap_animating: Cell<bool>,
+        pub(super) back_axis_locked: Cell<i8>,
         pub(super) chat_subtitle_signals: OnceCell<glib::SignalGroup>,
         pub(super) user_subtitle_signals: OnceCell<glib::SignalGroup>,
         pub(super) basic_group_subtitle_signals: OnceCell<glib::SignalGroup>,
@@ -199,18 +200,49 @@ mod imp {
             obj.create_subtitle_signal_groups();
 
             // Swipe right in chat history to return to the chat list on mobile.
-            let back_drag = gtk::GestureDrag::builder().touch_only(true).build();
+            let back_drag = gtk::GestureDrag::builder()
+                .touch_only(true)
+                .propagation_phase(gtk::PropagationPhase::Capture)
+                .build();
+            back_drag.connect_drag_begin(clone!(
+                #[weak]
+                obj,
+                move |_, _, _| {
+                    obj.imp().back_axis_locked.set(0);
+                }
+            ));
             back_drag.connect_drag_update(clone!(
                 #[weak]
                 obj,
-                move |_, offset_x, offset_y| {
-                    if !utils::app_settings().boolean("swipe-to-back") {
+                move |gesture, offset_x, offset_y| {
+                    let imp = obj.imp();
+                    let is_collapsed = obj
+                        .ancestor(ui::Session::static_type())
+                        .and_downcast::<ui::Session>()
+                        .is_some_and(|s| s.is_collapsed());
+                    if !utils::app_settings().boolean("swipe-to-back") || !is_collapsed {
+                        gesture.set_state(gtk::EventSequenceState::Denied);
                         return;
                     }
-                    let imp = obj.imp();
-                    if offset_x > 20.0 && offset_x > offset_y.abs() * 1.6 {
+                    let lock = imp.back_axis_locked.get();
+                    if lock == -1 {
+                        return;
+                    }
+                    if lock == 0 {
+                        if offset_x > 16.0 && offset_x > offset_y.abs() * 1.5 {
+                            imp.back_axis_locked.set(1);
+                            gesture.set_state(gtk::EventSequenceState::Claimed);
+                        } else if offset_x < -12.0 || offset_y.abs() > 14.0 {
+                            imp.back_axis_locked.set(-1);
+                            gesture.set_state(gtk::EventSequenceState::Denied);
+                            return;
+                        } else {
+                            return;
+                        }
+                    }
+                    if offset_x > 16.0 {
                         imp.back_swipe_offset_x
-                            .set((offset_x * 0.45).min(64.0) as f32);
+                            .set((offset_x * 0.55).clamp(0.0, 96.0) as f32);
                         obj.queue_draw();
                         if offset_x >= 72.0 && !imp.back_swipe_threshold_crossed.replace(true) {
                             haptics::trigger("button-pressed");
@@ -226,12 +258,15 @@ mod imp {
                 #[weak]
                 obj,
                 move |_, offset_x, offset_y| {
-                    let triggered = obj.imp().back_swipe_threshold_crossed.get()
-                        || (offset_x >= 72.0 && offset_x > offset_y.abs() * 1.5);
+                    let imp = obj.imp();
+                    let was_locked = imp.back_axis_locked.replace(0) == 1;
+                    let triggered = was_locked
+                        && (imp.back_swipe_threshold_crossed.get()
+                            || (offset_x >= 72.0 && offset_x > offset_y.abs() * 1.5));
                     let enabled = utils::app_settings().boolean("swipe-to-back");
                     if triggered && enabled {
-                        obj.imp().back_swipe_offset_x.set(0.0);
-                        obj.imp().back_swipe_threshold_crossed.set(false);
+                        imp.back_swipe_offset_x.set(0.0);
+                        imp.back_swipe_threshold_crossed.set(false);
                         obj.queue_draw();
                         let _ = obj.activate_action("session.go-back", None);
                     } else {
@@ -243,6 +278,7 @@ mod imp {
                 #[weak]
                 obj,
                 move |_, _| {
+                    obj.imp().back_axis_locked.set(0);
                     obj.animate_back_swipe_snap_back();
                 }
             ));
@@ -435,6 +471,20 @@ mod imp {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let offset = self.back_swipe_offset_x.get();
             if offset > 0.5 {
+                let obj = self.obj();
+                let h = obj.height() as f32;
+                let progress = (offset / 40.0).clamp(0.0, 1.0);
+                utils::snapshot_swipe_pill(
+                    &*obj,
+                    snapshot,
+                    (offset * 0.45).clamp(18.0, 36.0),
+                    h * 0.5,
+                    22.0 + 16.0 * progress,
+                    gtk::gdk::RGBA::new(0.21, 0.52, 0.89, 0.30 + 0.65 * progress),
+                    "go-previous-symbolic",
+                    0.35 + 0.65 * progress,
+                );
+
                 snapshot.save();
                 snapshot.translate(&graphene::Point::new(offset, 0.0));
                 self.parent_snapshot(snapshot);
@@ -1145,6 +1195,37 @@ impl ChatHistory {
             } else {
                 gtk::Align::Start
             });
+
+            // Horizontal quick reaction emoji strip inside context menu.
+            let reactions_bar = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(2)
+                .halign(gtk::Align::Center)
+                .margin_top(4)
+                .margin_bottom(4)
+                .margin_start(6)
+                .margin_end(6)
+                .build();
+            for emoji in ["👍", "❤️", "🔥", "😂", "😮", "😢", "🙏"] {
+                let btn = gtk::Button::builder()
+                    .label(emoji)
+                    .action_name("message-row.react")
+                    .action_target(&emoji.to_variant())
+                    .build();
+                btn.add_css_class("flat");
+                btn.add_css_class("circular");
+                btn.add_css_class("reaction-quick-btn");
+                btn.connect_clicked(clone!(
+                    #[weak]
+                    menu,
+                    move |_| {
+                        haptics::trigger("button-pressed");
+                        menu.popdown();
+                    }
+                ));
+                reactions_bar.append(&btn);
+            }
+            menu.add_child(&reactions_bar, "reactions");
 
             menu
         })

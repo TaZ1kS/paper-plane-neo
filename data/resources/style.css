@@ -105,7 +105,11 @@ chatfolderbar .navigation-tabbar row chatfolderrow {
 }
 
 chatlist row > widget {
-  padding: 6px 0;
+  padding: 7px 6px;
+}
+
+.chat-row-title {
+  font-weight: 600;
 }
 
 chatlist row minithumbnail {
@@ -470,7 +474,9 @@ messagesticker {
 }
 
 .message-entry > overlay > entry {
-  padding: 0 9px;
+  border-radius: 22px;
+  min-height: 40px;
+  padding: 0 10px;
 }
 
 .message-entry > overlay > entry > scrolledwindow > scrollbar {
@@ -527,10 +533,26 @@ splitbutton.small-pill:dir(ltr) > menubutton > button {
 
 /* ===== Paper Plane Neo: Mobile & Touch Optimization ===== */
 headerbar button,
-.toolbar button.circular,
+.toolbar button.circular {
+  min-width: 38px;
+  min-height: 38px;
+}
+
+.toolbar {
+  padding: 4px 6px;
+}
+
 button.scroll-to-bottom {
   min-width: 44px;
   min-height: 44px;
+}
+
+button.reaction-quick-btn {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  font-size: 1.2em;
+  border-radius: 9999px;
 }
 
 listview.chat-history > row {

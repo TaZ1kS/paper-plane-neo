@@ -94,6 +94,12 @@ template $PaplPreferencesDialog : Adw.PreferencesDialog {
           strings ["❤️", "👍", "🔥", "😂", "😮", "😢", "🙏"]
         };
       }
+
+      Adw.ActionRow {
+        title: _("Gesture Guide");
+        subtitle: _("Chat: swipe right to go back • Message: swipe left to reply, double-tap to react, hold for menu • Chat list: swipe left to archive, right to read");
+        subtitle-lines: 3;
+      }
     }
 
     Adw.PreferencesGroup {

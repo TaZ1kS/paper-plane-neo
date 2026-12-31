@@ -4,6 +4,10 @@
   <menu id="primary_menu">
     <section>
       <item>
+        <attribute name="label" translatable="yes">_Saved Messages</attribute>
+        <attribute name="action">session.open-saved-messages</attribute>
+      </item>
+      <item>
         <attribute name="label" translatable="yes">_Contacts</attribute>
         <attribute name="action">session.show-contacts</attribute>
       </item>
@@ -178,10 +182,11 @@
                           </object>
                         </child>
 
-                        <child type="start">
+                        <child type="end">
                           <object class="GtkButton">
                             <property name="action-name">sidebar.start-search</property>
                             <property name="icon-name">system-search-symbolic</property>
+                            <property name="tooltip-text" translatable="yes">Search chats</property>
                           </object>
                         </child>
 

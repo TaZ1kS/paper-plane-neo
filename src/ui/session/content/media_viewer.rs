@@ -211,7 +211,18 @@ impl MediaViewer {
         picture.add_controller(double_tap);
 
         // Touch swipe left/right (gallery) or down (dismiss) when not zoomed.
-        let drag = gtk::GestureDrag::builder().touch_only(true).build();
+        let drag = gtk::GestureDrag::builder()
+            .touch_only(true)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        {
+            let zoom_scale = zoom_scale.clone();
+            drag.connect_drag_update(move |gesture, offset_x, offset_y| {
+                if zoom_scale.get() <= 1.05 && (offset_x.abs() > 16.0 || offset_y > 16.0) {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                }
+            });
+        }
         {
             let zoom_scale = zoom_scale.clone();
             let current_idx = current_idx.clone();

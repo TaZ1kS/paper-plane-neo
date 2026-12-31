@@ -138,6 +138,11 @@ mod imp {
             klass.install_action("session.paste", None, move |widget, _, _| {
                 widget.handle_paste_action();
             });
+            klass.install_action("session.open-saved-messages", None, move |widget, _, _| {
+                if let Some(me) = widget.model().and_then(|m| m.me()) {
+                    widget.select_chat(me.id());
+                }
+            });
             klass.install_action("session.go-back", None, move |widget, _, _| {
                 let split_view = &widget.imp().split_view;
                 if split_view.is_collapsed() && split_view.shows_content() {
@@ -215,6 +220,10 @@ impl From<&model::ClientStateSession> for Session {
 impl Session {
     pub(crate) fn model(&self) -> Option<model::ClientStateSession> {
         self.imp().model.upgrade()
+    }
+
+    pub(crate) fn is_collapsed(&self) -> bool {
+        self.imp().split_view.is_collapsed()
     }
 
     pub(crate) fn open_telegram_link(&self, uri: &str) -> bool {

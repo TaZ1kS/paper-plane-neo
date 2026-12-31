@@ -73,6 +73,9 @@ mod imp {
         pub(super) swipe_offset_x: Cell<f32>,
         pub(super) swipe_threshold_crossed: Cell<bool>,
         pub(super) snap_animating: Cell<bool>,
+        pub(super) drag_axis_lock: Cell<i8>,
+        #[template_child]
+        pub(super) drag_gesture: TemplateChild<gtk::GestureDrag>,
     }
 
     #[glib::object_subclass]
@@ -190,24 +193,24 @@ mod imp {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let offset = self.swipe_offset_x.get();
             if offset.abs() > 0.5 {
-                // Draw GPU-accelerated reply indicator pill behind the row while swiping left.
+                // Draw GPU-accelerated reply indicator pill with vector icon behind the row.
                 if offset < -6.0 {
                     let obj = self.obj();
                     let w = obj.width() as f32;
                     let h = obj.height() as f32;
                     let progress = (-offset / 56.0).clamp(0.0, 1.0);
-                    let size = 18.0 + 14.0 * progress;
-                    let rect = graphene::Rect::new(
-                        w - size - 10.0,
-                        (h - size) * 0.5,
+                    let size = 20.0 + 14.0 * progress;
+                    let color = gtk::gdk::RGBA::new(0.21, 0.52, 0.89, 0.30 + 0.65 * progress);
+                    utils::snapshot_swipe_pill(
+                        &*obj,
+                        snapshot,
+                        w - size * 0.5 - 10.0,
+                        h * 0.5,
                         size,
-                        size,
+                        color,
+                        "mail-reply-sender-symbolic",
+                        0.35 + 0.65 * progress,
                     );
-                    let rounded = gtk::gsk::RoundedRect::from_rect(rect, size * 0.5);
-                    snapshot.push_rounded_clip(&rounded);
-                    let color = gtk::gdk::RGBA::new(0.21, 0.52, 0.89, 0.28 + 0.65 * progress);
-                    snapshot.append_color(&color, &rect);
-                    snapshot.pop();
                 }
 
                 snapshot.save();
@@ -269,13 +272,35 @@ impl Row {
     }
 
     #[template_callback]
+    fn on_drag_begin(&self, _x: f64, _y: f64) {
+        self.imp().drag_axis_lock.set(0);
+    }
+
+    #[template_callback]
     fn on_drag_update(&self, offset_x: f64, offset_y: f64) {
+        let imp = self.imp();
         if !self.can_reply_to_message() || !utils::app_settings().boolean("swipe-to-reply") {
+            imp.drag_gesture.set_state(gtk::EventSequenceState::Denied);
             return;
         }
-        let imp = self.imp();
+        let lock = imp.drag_axis_lock.get();
+        if lock == -1 {
+            return;
+        }
+        if lock == 0 {
+            if offset_x < -14.0 && offset_x.abs() > offset_y.abs() * 1.5 {
+                imp.drag_axis_lock.set(1);
+                imp.drag_gesture.set_state(gtk::EventSequenceState::Claimed);
+            } else if offset_x > 12.0 || offset_y.abs() > 14.0 {
+                imp.drag_axis_lock.set(-1);
+                imp.drag_gesture.set_state(gtk::EventSequenceState::Denied);
+                return;
+            } else {
+                return;
+            }
+        }
         // Horizontal axis lock (leftward swipe-to-reply) with zero-layout GPU translate.
-        if offset_x < -14.0 && offset_x.abs() > offset_y.abs() * 1.5 {
+        if offset_x < -14.0 {
             let visual = if offset_x >= -56.0 {
                 offset_x as f32
             } else {
@@ -298,8 +323,10 @@ impl Row {
     #[template_callback]
     fn on_drag_end(&self, offset_x: f64, offset_y: f64) {
         let imp = self.imp();
-        let triggered = imp.swipe_threshold_crossed.get()
-            || (offset_x <= -56.0 && offset_x.abs() > offset_y.abs() * 1.5);
+        let was_locked = imp.drag_axis_lock.replace(0) == 1;
+        let triggered = was_locked
+            && (imp.swipe_threshold_crossed.get()
+                || (offset_x <= -56.0 && offset_x.abs() > offset_y.abs() * 1.5));
         self.animate_swipe_snap_back();
         if triggered
             && self.can_reply_to_message()
@@ -311,6 +338,7 @@ impl Row {
 
     #[template_callback]
     fn on_drag_cancel(&self, _sequence: Option<&gtk::gdk::EventSequence>) {
+        self.imp().drag_axis_lock.set(0);
         self.animate_swipe_snap_back();
     }
 

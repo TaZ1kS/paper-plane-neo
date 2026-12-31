@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
+use gtk::graphene;
 use gtk::prelude::*;
 use image::ImageReader;
 use regex::Regex;
@@ -287,6 +288,46 @@ pub(crate) fn decode_image_from_path(path: &str) -> Result<gdk::MemoryTexture, D
     );
 
     Ok(texture)
+}
+
+pub(crate) fn snapshot_swipe_pill(
+    widget: &impl IsA<gtk::Widget>,
+    snapshot: &gtk::Snapshot,
+    cx: f32,
+    cy: f32,
+    diameter: f32,
+    bg_color: gdk::RGBA,
+    icon_name: &str,
+    icon_alpha: f32,
+) {
+    let rect = graphene::Rect::new(cx - diameter * 0.5, cy - diameter * 0.5, diameter, diameter);
+    let rounded = gtk::gsk::RoundedRect::from_rect(rect, diameter * 0.5);
+    snapshot.push_rounded_clip(&rounded);
+    snapshot.append_color(&bg_color, &rect);
+    snapshot.pop();
+
+    let icon_size = (diameter * 0.56).round().max(12.0);
+    let theme = gtk::IconTheme::for_display(&widget.display());
+    let paintable = theme.lookup_icon(
+        icon_name,
+        &[],
+        icon_size as i32,
+        widget.scale_factor().max(1),
+        widget.direction(),
+        gtk::IconLookupFlags::FORCE_SYMBOLIC,
+    );
+    snapshot.save();
+    snapshot.translate(&graphene::Point::new(
+        cx - icon_size * 0.5,
+        cy - icon_size * 0.5,
+    ));
+    paintable.snapshot_symbolic(
+        snapshot,
+        icon_size as f64,
+        icon_size as f64,
+        &[gdk::RGBA::new(1.0, 1.0, 1.0, icon_alpha.clamp(0.0, 1.0))],
+    );
+    snapshot.restore();
 }
 
 pub(crate) fn app_settings() -> gio::Settings {

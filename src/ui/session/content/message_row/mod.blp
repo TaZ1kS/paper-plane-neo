@@ -7,8 +7,10 @@ template $PaplMessageRow {
     released => $on_released() swapped;
   }
 
-  GestureDrag {
+  GestureDrag drag_gesture {
     touch-only: true;
+    propagation-phase: capture;
+    drag-begin => $on_drag_begin() swapped;
     drag-update => $on_drag_update() swapped;
     drag-end => $on_drag_end() swapped;
     cancel => $on_drag_cancel() swapped;
