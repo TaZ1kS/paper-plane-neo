@@ -64,6 +64,11 @@ template $PaplChatInfoWindow : Adw.Window {
                 active: true;
               }
 
+              ToggleButton media_tab_videos {
+                label: _("Videos");
+                group: media_tab_photos;
+              }
+
               ToggleButton media_tab_files {
                 label: _("Files");
                 group: media_tab_photos;
@@ -72,6 +77,12 @@ template $PaplChatInfoWindow : Adw.Window {
               ToggleButton media_tab_links {
                 label: _("Links");
                 group: media_tab_photos;
+              }
+
+              ToggleButton media_tab_members {
+                label: _("Members");
+                group: media_tab_photos;
+                visible: false;
               }
             }
 

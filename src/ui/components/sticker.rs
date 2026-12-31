@@ -19,6 +19,9 @@ mod imp {
         pub(super) file_id: Cell<i32>,
         pub(super) aspect_ratio: Cell<f64>,
         pub(super) child: RefCell<Option<gtk::Widget>>,
+        pub(super) media_file: RefCell<Option<gtk::MediaFile>>,
+        pub(super) webm_path: RefCell<Option<String>>,
+        pub(super) looped: Cell<bool>,
 
         #[property(get, set = Self::set_longer_side_size)]
         pub(super) longer_side_size: Cell<i32>,
@@ -45,6 +48,7 @@ mod imp {
         }
 
         fn dispose(&self) {
+            self.obj().release_media();
             if let Some(child) = self.child.replace(None) {
                 child.unparent()
             }
@@ -52,6 +56,35 @@ mod imp {
     }
 
     impl WidgetImpl for Sticker {
+        fn map(&self) {
+            self.parent_map();
+            if let Some(child) = self.child.borrow().as_ref() {
+                if let Some(animation) = child.downcast_ref::<rlt::Animation>() {
+                    if self.looped.get() && !animation.is_playing() {
+                        animation.play();
+                    }
+                }
+            }
+            if self.media_file.borrow().is_none() {
+                if let Some(path) = self.webm_path.borrow().clone() {
+                    if std::path::Path::new(&path).is_file() {
+                        self.obj().start_webm(&path, self.looped.get());
+                    }
+                }
+            }
+        }
+
+        fn unmap(&self) {
+            if let Some(child) = self.child.borrow().as_ref() {
+                if let Some(animation) = child.downcast_ref::<rlt::Animation>() {
+                    if animation.is_playing() {
+                        animation.pause();
+                    }
+                }
+            }
+            self.obj().release_media();
+            self.parent_unmap();
+        }
         fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
             let size = self.longer_side_size.get();
             let raw = self.aspect_ratio.get();
@@ -114,6 +147,9 @@ impl Sticker {
         }
 
         // TODO: draw sticker outline with cairo
+        self.imp().webm_path.replace(None);
+        self.imp().looped.set(looped);
+        self.release_media();
         self.set_child(None);
 
         let aspect_ratio = utils::safe_aspect_ratio(sticker.width, sticker.height);
@@ -258,13 +294,16 @@ impl Sticker {
                     }
                     return;
                 }
-                let media = gtk::MediaFile::for_filename(&path);
-                media.set_muted(true);
-                media.set_loop(looped);
-                media.play();
+                self.imp().webm_path.replace(Some(path.clone()));
+                self.imp().looped.set(looped);
                 let picture = gtk::Picture::new();
-                picture.set_paintable(Some(&media));
-                picture.upcast()
+                if self.imp().file_id.get() == file_id {
+                    self.set_child(Some(picture.upcast()));
+                    if self.is_mapped() {
+                        self.start_webm(&path, looped);
+                    }
+                }
+                return;
             }
         };
 
@@ -274,8 +313,45 @@ impl Sticker {
         }
     }
 
+    fn start_webm(&self, path: &str, looped: bool) {
+        self.release_media();
+        let media = gtk::MediaFile::for_filename(path);
+        media.set_muted(true);
+        media.set_loop(looped);
+        media.play();
+        if let Some(pic) = self
+            .imp()
+            .child
+            .borrow()
+            .as_ref()
+            .and_then(|c| c.downcast_ref::<gtk::Picture>())
+        {
+            pic.set_paintable(Some(&media));
+        }
+        self.imp().media_file.replace(Some(media));
+    }
+
+    fn release_media(&self) {
+        if let Some(pic) = self
+            .imp()
+            .child
+            .borrow()
+            .as_ref()
+            .and_then(|c| c.downcast_ref::<gtk::Picture>())
+        {
+            pic.set_paintable(gtk::gdk::Paintable::NONE);
+        }
+        if let Some(media) = self.imp().media_file.borrow_mut().take() {
+            utils::release_media_file(media);
+        }
+    }
+
     fn set_child(&self, child: Option<gtk::Widget>) {
         let imp = self.imp();
+
+        if child.is_none() {
+            self.release_media();
+        }
 
         if let Some(ref child) = child {
             child.set_parent(self);

@@ -413,6 +413,20 @@ impl MediaViewer {
         video.set_hexpand(true);
         overlay.set_child(Some(&video));
 
+        dialog.connect_closed(clone!(
+            #[weak]
+            video,
+            move |_| {
+                if let Some(media) = video
+                    .media_stream()
+                    .and_downcast::<gtk::MediaFile>()
+                {
+                    crate::utils::release_media_file(media);
+                }
+                video.set_media_stream(gtk::MediaStream::NONE);
+            }
+        ));
+
         // Swipe down to dismiss.
         let dismiss_drag = gtk::GestureDrag::builder().touch_only(true).build();
         dismiss_drag.connect_drag_end(clone!(

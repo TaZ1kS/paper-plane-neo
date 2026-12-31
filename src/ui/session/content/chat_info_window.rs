@@ -35,9 +35,13 @@ mod imp {
         #[template_child]
         pub(super) media_tab_photos: TemplateChild<gtk::ToggleButton>,
         #[template_child]
+        pub(super) media_tab_videos: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
         pub(super) media_tab_files: TemplateChild<gtk::ToggleButton>,
         #[template_child]
         pub(super) media_tab_links: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub(super) media_tab_members: TemplateChild<gtk::ToggleButton>,
         #[template_child]
         pub(super) shared_content_list: TemplateChild<gtk::ListBox>,
     }
@@ -200,11 +204,17 @@ impl ChatInfoWindow {
             }
         }
 
-        // Shared media / files / links tabs.
+        // Shared media / videos / files / links / members tabs.
         let obj = self.clone();
         imp.media_tab_photos.connect_toggled(move |btn| {
             if btn.is_active() {
                 obj.load_shared_content(tdlib::enums::SearchMessagesFilter::Photo);
+            }
+        });
+        let obj = self.clone();
+        imp.media_tab_videos.connect_toggled(move |btn| {
+            if btn.is_active() {
+                obj.load_shared_content(tdlib::enums::SearchMessagesFilter::Video);
             }
         });
         let obj = self.clone();
@@ -217,6 +227,19 @@ impl ChatInfoWindow {
         imp.media_tab_links.connect_toggled(move |btn| {
             if btn.is_active() {
                 obj.load_shared_content(tdlib::enums::SearchMessagesFilter::Url);
+            }
+        });
+        let is_group = self.chat().is_some_and(|c| {
+            matches!(
+                c.chat_type(),
+                model::ChatType::BasicGroup(_) | model::ChatType::Supergroup(_)
+            )
+        });
+        imp.media_tab_members.set_visible(is_group);
+        let obj = self.clone();
+        imp.media_tab_members.connect_toggled(move |btn| {
+            if btn.is_active() {
+                obj.load_members();
             }
         });
         self.load_shared_content(tdlib::enums::SearchMessagesFilter::Photo);
@@ -332,6 +355,61 @@ impl ChatInfoWindow {
                             }
                             list.append(&row);
                         }
+                        tdlib::enums::MessageContent::MessageVideo(v) => {
+                            let title = if v.caption.text.is_empty() {
+                                if !v.video.file_name.is_empty() {
+                                    v.video.file_name.clone()
+                                } else {
+                                    gettext("Video")
+                                }
+                            } else {
+                                v.caption.text.clone()
+                            };
+                            let size = v.video.video.size.max(v.video.video.expected_size) as u64;
+                            let subtitle = format!(
+                                "{} · {}",
+                                utils::human_friendly_duration(v.video.duration),
+                                glib::format_size(size)
+                            );
+                            let row = adw::ActionRow::builder()
+                                .title(title)
+                                .subtitle(subtitle)
+                                .activatable(true)
+                                .build();
+                            row.set_title_lines(1);
+                            let fid = v.video.video.id;
+                            let cap = if v.caption.text.is_empty() {
+                                None
+                            } else {
+                                Some(v.caption.text)
+                            };
+                            row.connect_activated(clone!(
+                                #[weak]
+                                obj,
+                                #[weak]
+                                session,
+                                move |_| {
+                                    haptics::trigger("button-pressed");
+                                    let cap = cap.clone();
+                                    utils::spawn(clone!(
+                                        #[weak]
+                                        obj,
+                                        #[weak]
+                                        session,
+                                        async move {
+                                            if let Ok(f) = session.download_file(fid).await {
+                                                crate::ui::MediaViewer::present_video(
+                                                    obj.upcast_ref(),
+                                                    &f.local.path,
+                                                    cap,
+                                                );
+                                            }
+                                        }
+                                    ));
+                                }
+                            ));
+                            list.append(&row);
+                        }
                         tdlib::enums::MessageContent::MessageDocument(d) => {
                             let size = d.document.document.size.max(d.document.document.expected_size) as u64;
                             let row = adw::ActionRow::builder()
@@ -409,6 +487,108 @@ impl ChatInfoWindow {
         ));
     }
 
+    fn load_members(&self) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let session = chat.session_();
+        let client_id = session.client_().id();
+        let list = &*self.imp().shared_content_list;
+        while let Some(child) = list.first_child() {
+            list.remove(&child);
+        }
+        let loading = adw::ActionRow::builder()
+            .title(gettext("Loading…"))
+            .build();
+        list.append(&loading);
+
+        let chat_type = chat.chat_type();
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            session,
+            async move {
+                let members: Vec<tdlib::types::ChatMember> = match chat_type {
+                    model::ChatType::Supergroup(sg) => {
+                        match tdlib::functions::get_supergroup_members(
+                            sg.id(),
+                            Some(tdlib::enums::SupergroupMembersFilter::Recent),
+                            0,
+                            30,
+                            client_id,
+                        )
+                        .await
+                        {
+                            Ok(tdlib::enums::ChatMembers::ChatMembers(m)) => m.members,
+                            _ => Vec::new(),
+                        }
+                    }
+                    model::ChatType::BasicGroup(bg) => {
+                        match tdlib::functions::get_basic_group_full_info(bg.id(), client_id).await
+                        {
+                            Ok(tdlib::enums::BasicGroupFullInfo::BasicGroupFullInfo(info)) => {
+                                info.members.into_iter().take(30).collect()
+                            }
+                            _ => Vec::new(),
+                        }
+                    }
+                    _ => Vec::new(),
+                };
+                let list = &*obj.imp().shared_content_list;
+                while let Some(child) = list.first_child() {
+                    list.remove(&child);
+                }
+                if members.is_empty() {
+                    list.append(&adw::ActionRow::builder().title(gettext("Members hidden")).build());
+                    return;
+                }
+                for m in members {
+                    let (name, uid) = match m.member_id {
+                        tdlib::enums::MessageSender::User(u) => {
+                            let name = session
+                                .try_chat(u.user_id)
+                                .map(|c| c.title())
+                                .unwrap_or_else(|| format!("User {}", u.user_id));
+                            (name, Some(u.user_id))
+                        }
+                        tdlib::enums::MessageSender::Chat(c) => {
+                            let name = session
+                                .try_chat(c.chat_id)
+                                .map(|ch| ch.title())
+                                .unwrap_or_else(|| format!("Chat {}", c.chat_id));
+                            (name, None)
+                        }
+                    };
+                    let row = adw::ActionRow::builder()
+                        .title(name)
+                        .activatable(uid.is_some())
+                        .build();
+                    if let Some(uid) = uid {
+                        if let Some(parent) = obj.transient_for() {
+                            row.connect_activated(clone!(
+                                #[weak]
+                                obj,
+                                #[weak]
+                                parent,
+                                move |_| {
+                                    if let Some(sess_view) = parent
+                                        .child()
+                                        .and_then(|c| find_session_widget(&c))
+                                    {
+                                        sess_view.select_chat(uid);
+                                    }
+                                    obj.close();
+                                }
+                            ));
+                        }
+                    }
+                    list.append(&row);
+                }
+            }
+        ));
+    }
+
     fn setup_user_info(&self, user: &model::User) {
         let imp = self.imp();
 
@@ -437,6 +617,120 @@ impl ChatInfoWindow {
             let row = new_property_row(&gettext("Username"), &format!("@{}", &user.username()));
             self.make_row_copyable(&row);
             imp.info_list.append(&row);
+        }
+
+        // Start Secret Chat & Block/Unblock actions for private chats.
+        if let Some(chat) = self.chat() {
+            let is_self = chat.is_own_chat();
+            let is_bot = matches!(user.user_type().0, tdlib::enums::UserType::Bot(_));
+            let client_id = chat.session_().client_().id();
+            let uid = user.id();
+            if !is_self && !is_bot {
+                let secret_row = adw::ActionRow::builder()
+                    .title(gettext("Start Secret Chat"))
+                    .activatable(true)
+                    .build();
+                secret_row.add_prefix(&gtk::Image::from_icon_name("system-lock-screen-symbolic"));
+                secret_row.connect_activated(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |_| {
+                        haptics::trigger("button-pressed");
+                        utils::spawn(clone!(
+                            #[weak]
+                            obj,
+                            async move {
+                                match tdlib::functions::create_new_secret_chat(uid, client_id).await
+                                {
+                                    Ok(tdlib::enums::Chat::Chat(sc)) => {
+                                        if let Some(parent) = obj.transient_for() {
+                                            if let Some(sv) =
+                                                parent.child().and_then(|c| find_session_widget(&c))
+                                            {
+                                                sv.select_chat(sc.id);
+                                            }
+                                        }
+                                        obj.close();
+                                    }
+                                    Err(e) => {
+                                        obj.imp()
+                                            .toast_overlay
+                                            .add_toast(adw::Toast::new(&e.message));
+                                    }
+                                }
+                            }
+                        ));
+                    }
+                ));
+                imp.info_list.append(&secret_row);
+            }
+            if !is_self {
+                let is_blocked = chat.is_blocked();
+                let block_row = adw::ActionRow::builder()
+                    .title(if is_blocked {
+                        gettext("Unblock User")
+                    } else {
+                        gettext("Block User")
+                    })
+                    .activatable(true)
+                    .build();
+                if !is_blocked {
+                    block_row.add_css_class("error");
+                }
+                block_row.connect_activated(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    #[weak]
+                    chat,
+                    move |r| {
+                        haptics::trigger("button-pressed");
+                        let currently_blocked = chat.is_blocked();
+                        let next_list = if currently_blocked {
+                            None
+                        } else {
+                            Some(tdlib::enums::BlockList::Main)
+                        };
+                        let r_weak = r.downgrade();
+                        utils::spawn(clone!(
+                            #[weak]
+                            obj,
+                            async move {
+                                let sender = tdlib::enums::MessageSender::User(
+                                    tdlib::types::MessageSenderUser { user_id: uid },
+                                );
+                                match tdlib::functions::set_message_sender_block_list(
+                                    sender, next_list, client_id,
+                                )
+                                .await
+                                {
+                                    Ok(()) => {
+                                        if let Some(row) = r_weak.upgrade() {
+                                            row.set_title(&if currently_blocked {
+                                                gettext("Block User")
+                                            } else {
+                                                gettext("Unblock User")
+                                            });
+                                        }
+                                        obj.imp().toast_overlay.add_toast(adw::Toast::new(
+                                            &if currently_blocked {
+                                                gettext("User unblocked")
+                                            } else {
+                                                gettext("User blocked")
+                                            },
+                                        ));
+                                    }
+                                    Err(e) => {
+                                        obj.imp()
+                                            .toast_overlay
+                                            .add_toast(adw::Toast::new(&e.message));
+                                    }
+                                }
+                            }
+                        ));
+                    }
+                ));
+                imp.info_list.append(&block_row);
+            }
         }
 
         self.update_info_list_visibility();
@@ -590,4 +884,18 @@ fn new_property_row(title: &str, subtitle: &str) -> adw::ActionRow {
         .build();
     row.add_css_class("property");
     row
+}
+
+fn find_session_widget(widget: &gtk::Widget) -> Option<crate::ui::Session> {
+    if let Some(s) = widget.downcast_ref::<crate::ui::Session>() {
+        return Some(s.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        if let Some(s) = find_session_widget(&c) {
+            return Some(s);
+        }
+        child = c.next_sibling();
+    }
+    None
 }

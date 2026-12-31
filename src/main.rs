@@ -13,6 +13,7 @@ mod haptics;
 mod i18n;
 mod model;
 mod strings;
+mod tray;
 mod types;
 mod utils;
 
@@ -87,6 +88,9 @@ fn main() -> glib::ExitCode {
             if dict.contains("test-dc") {
                 application_opts.test_dc = true;
             }
+            if dict.contains("background") {
+                application_opts.start_in_background = true;
+            }
 
             let client_id = dict
                 .lookup::<i32>("client-id")
@@ -139,6 +143,7 @@ fn main() -> glib::ExitCode {
 pub(crate) struct ApplicationOptions {
     pub(crate) data_dir: PathBuf,
     pub(crate) test_dc: bool,
+    pub(crate) start_in_background: bool,
     pub(crate) client_id: i32,
     pub(crate) client_secret: Cow<'static, str>,
 }
@@ -148,6 +153,7 @@ impl Default for ApplicationOptions {
             data_dir: PathBuf::from(glib::user_data_dir().to_str().unwrap())
                 .join("paper-plane-neo"),
             test_dc: Default::default(),
+            start_in_background: Default::default(),
             client_id: config::TG_API_ID,
             client_secret: Cow::Borrowed(config::TG_API_HASH),
         }
@@ -197,6 +203,15 @@ fn setup_cli<A: IsA<gio::Application>>(app: A) -> A {
         glib::OptionFlags::NONE,
         glib::OptionArg::None,
         &gettext("Whether to use a test data center on first account"),
+        None,
+    );
+
+    app.add_main_option(
+        "background",
+        b'b'.into(),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::None,
+        &gettext("Start minimized in the system tray"),
         None,
     );
 

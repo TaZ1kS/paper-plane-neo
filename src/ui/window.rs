@@ -90,6 +90,7 @@ mod imp {
             }
 
             if utils::app_settings().boolean("background-mode") {
+                crate::audio_player::pause_active();
                 if let Some(app) = self.obj().application().and_downcast::<Application>() {
                     app.set_background_hold(true);
                 }

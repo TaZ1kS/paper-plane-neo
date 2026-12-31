@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
 
@@ -19,6 +20,8 @@ mod imp {
     pub(crate) struct Application {
         pub(super) window: OnceCell<glib::WeakRef<ui::Window>>,
         pub(super) bg_hold: RefCell<Option<gio::ApplicationHoldGuard>>,
+        pub(super) tray: RefCell<Option<crate::tray::TrayService>>,
+        pub(super) initial_bg_handled: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -47,8 +50,21 @@ mod imp {
                 .set(window.downgrade())
                 .expect("Window already set.");
 
-            obj.main_window().present();
             obj.bind_appearance_settings();
+            let tray = crate::tray::TrayService::start(&obj);
+            self.tray.replace(tray);
+            obj.setup_tray_unread_tracking(&window);
+
+            let start_bg = crate::APPLICATION_OPTS
+                .get()
+                .is_some_and(|o| o.start_in_background);
+            if start_bg && !self.initial_bg_handled.replace(true) {
+                obj.set_background_hold(true);
+                window.set_visible(false);
+            } else {
+                self.initial_bg_handled.set(true);
+                window.present();
+            }
         }
 
         fn startup(&self) {
@@ -108,6 +124,78 @@ impl Application {
         }
     }
 
+    pub(crate) fn toggle_window_visibility(&self) {
+        let Some(window) = self.imp().window.get().and_then(|w| w.upgrade()) else {
+            self.activate();
+            return;
+        };
+        if window.is_visible() && window.is_active() {
+            crate::audio_player::pause_active();
+            self.set_background_hold(true);
+            window.set_visible(false);
+        } else {
+            window.set_visible(true);
+            window.present();
+        }
+    }
+
+    pub(crate) fn update_tray_unread(&self, unread_chats: i32, unread_messages: i32) {
+        if let Some(tray) = self.imp().tray.borrow().as_ref() {
+            tray.update_unread(unread_chats, unread_messages);
+        }
+    }
+
+    fn setup_tray_unread_tracking(&self, window: &ui::Window) {
+        let cm = window.client_manager_view().client_manager().clone();
+        let app_weak = self.downgrade();
+        let recompute = {
+            let cm = cm.clone();
+            move || {
+                let Some(app) = app_weak.upgrade() else {
+                    return;
+                };
+                let mut total_chats = 0i32;
+                let mut total_msgs = 0i32;
+                for session in cm.sessions() {
+                    let list = session.main_chat_list();
+                    total_chats += list.unread_chat_count();
+                    total_msgs += list.unread_message_count();
+                }
+                app.update_tray_unread(total_chats, total_msgs);
+            }
+        };
+
+        let hooked = std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashSet::<i32>::new()));
+        let hook_session = {
+            let hooked = hooked.clone();
+            let recompute = recompute.clone();
+            move |session: crate::model::ClientStateSession| {
+                let cid = session.client_().id();
+                if !hooked.borrow_mut().insert(cid) {
+                    return;
+                }
+                let list = session.main_chat_list();
+                let r1 = recompute.clone();
+                list.connect_unread_chat_count_notify(move |_| r1());
+                let r2 = recompute.clone();
+                list.connect_unread_message_count_notify(move |_| r2());
+                recompute();
+            }
+        };
+
+        for session in cm.sessions() {
+            hook_session(session);
+        }
+        cm.connect_client_logged_in(move |_, client| {
+            if let Some(session) = client
+                .state()
+                .and_downcast::<crate::model::ClientStateSession>()
+            {
+                hook_session(session);
+            }
+        });
+    }
+
     fn setup_gactions(&self) {
         // Quit
         let action_quit = gio::SimpleAction::new("quit", None);
@@ -115,9 +203,11 @@ impl Application {
             #[weak(rename_to = app)]
             self,
             move |_, _| {
+                app.imp().tray.take();
                 app.set_background_hold(false);
-                // This is needed to trigger the delete event and saving the window state
-                app.main_window().close();
+                if let Some(window) = app.imp().window.get().and_then(|w| w.upgrade()) {
+                    window.destroy();
+                }
                 app.quit();
             }
         ));

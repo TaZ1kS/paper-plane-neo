@@ -38,12 +38,20 @@
                 </child>
                 <child type="end">
                   <object class="GtkToggleButton" id="search_toggle_button">
+                    <style>
+                      <class name="flat"/>
+                      <class name="circular"/>
+                    </style>
                     <property name="icon-name">system-search-symbolic</property>
                     <property name="tooltip-text" translatable="yes">Search messages</property>
                   </object>
                 </child>
                 <child type="end">
                   <object class="GtkMenuButton">
+                    <style>
+                      <class name="flat"/>
+                      <class name="circular"/>
+                    </style>
                     <property name="icon-name">view-more-symbolic</property>
                     <property name="menu-model">chat-menu-model</property>
                   </object>
@@ -355,6 +363,20 @@
       <item>
         <attribute name="label" translatable="yes">View Info</attribute>
         <attribute name="action">chat-history.view-info</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Toggle Mute</attribute>
+        <attribute name="action">chat-history.toggle-mute</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Mark as Unread</attribute>
+        <attribute name="action">chat-history.mark-unread</attribute>
+      </item>
+    </section>
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">Clear History</attribute>
+        <attribute name="action">chat-history.clear-history</attribute>
       </item>
       <item>
         <attribute name="label" translatable="yes">Leave Chat</attribute>

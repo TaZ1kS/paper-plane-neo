@@ -69,6 +69,8 @@ mod imp {
         #[template_child]
         pub(super) background_mode_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
+        pub(super) autostart_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
         pub(super) cache_size_label: TemplateChild<gtk::Label>,
     }
 
@@ -167,6 +169,129 @@ impl From<&ui::Session> for PreferencesDialog {
 
 #[gtk::template_callbacks]
 impl PreferencesDialog {
+    #[template_callback]
+    fn on_edit_profile_activated(&self) {
+        let Some(model) = self.session().model() else {
+            return;
+        };
+        let Some(me) = model.me() else {
+            return;
+        };
+        let client_id = model.client_().id();
+        let my_id = me.id();
+
+        let dialog = adw::Dialog::builder()
+            .title(gettext("Edit Profile"))
+            .content_width(340)
+            .content_height(340)
+            .build();
+
+        let tv = adw::ToolbarView::new();
+        let header = adw::HeaderBar::new();
+        let save_btn = gtk::Button::builder().label(gettext("Save")).build();
+        save_btn.add_css_class("suggested-action");
+        header.pack_end(&save_btn);
+        tv.add_top_bar(&header);
+
+        let group = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .margin_top(16)
+            .margin_bottom(16)
+            .margin_start(16)
+            .margin_end(16)
+            .build();
+        group.add_css_class("boxed-list");
+
+        let first_row = adw::EntryRow::builder()
+            .title(gettext("First Name"))
+            .text(me.first_name())
+            .build();
+        let last_row = adw::EntryRow::builder()
+            .title(gettext("Last Name"))
+            .text(me.last_name())
+            .build();
+        let bio_row = adw::EntryRow::builder()
+            .title(gettext("Bio"))
+            .text("")
+            .build();
+        group.append(&first_row);
+        group.append(&last_row);
+        group.append(&bio_row);
+        tv.set_content(Some(&group));
+        dialog.set_child(Some(&tv));
+
+        utils::spawn(clone!(
+            #[weak]
+            bio_row,
+            async move {
+                if let Ok(tdlib::enums::UserFullInfo::UserFullInfo(info)) =
+                    tdlib::functions::get_user_full_info(my_id, client_id).await
+                {
+                    if let Some(bio) = info.bio {
+                        bio_row.set_text(&bio.text);
+                    }
+                }
+            }
+        ));
+
+        save_btn.connect_clicked(clone!(
+            #[weak(rename_to = prefs)]
+            self,
+            #[weak]
+            dialog,
+            #[weak]
+            first_row,
+            #[weak]
+            last_row,
+            #[weak]
+            bio_row,
+            move |btn| {
+                let first = first_row.text().trim().to_string();
+                let last = last_row.text().trim().to_string();
+                let bio = bio_row.text().trim().to_string();
+                if first.is_empty() {
+                    prefs.add_toast(adw::Toast::new(&gettext("First name cannot be empty")));
+                    return;
+                }
+                btn.set_sensitive(false);
+                let btn_weak = btn.downgrade();
+                utils::spawn(clone!(
+                    #[weak]
+                    prefs,
+                    #[weak]
+                    dialog,
+                    async move {
+                        let name_res =
+                            tdlib::functions::set_name(first.clone(), last.clone(), client_id)
+                                .await;
+                        let bio_res = tdlib::functions::set_bio(bio, client_id).await;
+                        if let Some(b) = btn_weak.upgrade() {
+                            b.set_sensitive(true);
+                        }
+                        match (name_res, bio_res) {
+                            (Ok(()), Ok(())) => {
+                                crate::haptics::trigger("button-pressed");
+                                let full_name = if last.is_empty() {
+                                    first
+                                } else {
+                                    format!("{first} {last}")
+                                };
+                                prefs.imp().account_row.set_title(&full_name);
+                                prefs.add_toast(adw::Toast::new(&gettext("Profile updated")));
+                                dialog.close();
+                            }
+                            (Err(e), _) | (_, Err(e)) => {
+                                prefs.add_toast(adw::Toast::new(&e.message));
+                            }
+                        }
+                    }
+                ));
+            }
+        ));
+
+        dialog.present(Some(self));
+    }
+
     #[template_callback]
     fn on_app_pin_activated(&self) {
         let settings = gio::Settings::new(config::APP_ID);
@@ -281,15 +406,28 @@ impl PreferencesDialog {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
             .build();
-        let list_box = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
+        let outer = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
             .margin_top(12)
             .margin_bottom(12)
             .margin_start(12)
             .margin_end(12)
             .build();
+        let list_box = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .build();
         list_box.add_css_class("boxed-list");
-        scrolled.set_child(Some(&list_box));
+        let term_all_btn = gtk::Button::builder()
+            .label(gettext("Terminate All Other Sessions"))
+            .halign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        term_all_btn.add_css_class("destructive-action");
+        term_all_btn.add_css_class("pill");
+        outer.append(&list_box);
+        outer.append(&term_all_btn);
+        scrolled.set_child(Some(&outer));
         toolbar_view.set_content(Some(&scrolled));
         dialog.set_child(Some(&toolbar_view));
 
@@ -298,9 +436,61 @@ impl PreferencesDialog {
             .build();
         list_box.append(&loading);
 
+        term_all_btn.connect_clicked(clone!(
+            #[weak(rename_to = prefs)]
+            self,
+            #[weak]
+            dialog,
+            move |_| {
+                let alert = adw::AlertDialog::builder()
+                    .heading(gettext("Terminate Other Sessions?"))
+                    .body(gettext("This will sign out all other devices."))
+                    .build();
+                alert.add_responses(&[("cancel", &gettext("Cancel")), ("ok", &gettext("Terminate"))]);
+                alert.set_response_appearance("ok", adw::ResponseAppearance::Destructive);
+                alert.set_default_response(Some("cancel"));
+                alert.choose(
+                    &dialog,
+                    gio::Cancellable::NONE,
+                    clone!(
+                        #[weak]
+                        prefs,
+                        #[weak]
+                        dialog,
+                        move |resp| {
+                            if resp == "ok" {
+                                utils::spawn(clone!(
+                                    #[weak]
+                                    prefs,
+                                    #[weak]
+                                    dialog,
+                                    async move {
+                                        match tdlib::functions::terminate_all_other_sessions(client_id).await {
+                                            Ok(()) => {
+                                                crate::haptics::trigger("button-pressed");
+                                                prefs.add_toast(adw::Toast::new(&gettext("Other sessions terminated")));
+                                                dialog.close();
+                                            }
+                                            Err(e) => {
+                                                prefs.add_toast(adw::Toast::new(&e.message));
+                                            }
+                                        }
+                                    }
+                                ));
+                            }
+                        }
+                    ),
+                );
+            }
+        ));
+
         utils::spawn(clone!(
+            #[weak(rename_to = prefs)]
+            self,
             #[weak]
             list_box,
+            #[weak]
+            term_all_btn,
             async move {
                 let res = tdlib::functions::get_active_sessions(client_id).await;
                 while let Some(child) = list_box.first_child() {
@@ -308,8 +498,12 @@ impl PreferencesDialog {
                 }
                 match res {
                     Ok(tdlib::enums::Sessions::Sessions(data)) => {
+                        let has_others = data.sessions.iter().any(|s| !s.is_current);
+                        term_all_btn.set_visible(has_others);
                         for sess in data.sessions {
-                            let title = if sess.is_current {
+                            let is_current = sess.is_current;
+                            let session_id = sess.id;
+                            let title = if is_current {
                                 format!("{} ({})", sess.device_model, gettext("Current"))
                             } else {
                                 sess.device_model
@@ -326,6 +520,48 @@ impl PreferencesDialog {
                                 .subtitle(subtitle)
                                 .build();
                             row.set_subtitle_lines(2);
+                            if !is_current {
+                                let term_btn = gtk::Button::builder()
+                                    .icon_name("user-trash-symbolic")
+                                    .tooltip_text(gettext("Terminate session"))
+                                    .valign(gtk::Align::Center)
+                                    .build();
+                                term_btn.add_css_class("flat");
+                                term_btn.add_css_class("circular");
+                                term_btn.add_css_class("destructive-action");
+                                term_btn.connect_clicked(clone!(
+                                    #[weak]
+                                    prefs,
+                                    #[weak]
+                                    list_box,
+                                    #[weak]
+                                    row,
+                                    move |b| {
+                                        b.set_sensitive(false);
+                                        utils::spawn(clone!(
+                                            #[weak]
+                                            prefs,
+                                            #[weak]
+                                            list_box,
+                                            #[weak]
+                                            row,
+                                            async move {
+                                                match tdlib::functions::terminate_session(session_id, client_id).await {
+                                                    Ok(()) => {
+                                                        crate::haptics::trigger("button-pressed");
+                                                        list_box.remove(&row);
+                                                        prefs.add_toast(adw::Toast::new(&gettext("Session terminated")));
+                                                    }
+                                                    Err(e) => {
+                                                        prefs.add_toast(adw::Toast::new(&e.message));
+                                                    }
+                                                }
+                                            }
+                                        ));
+                                    }
+                                ));
+                                row.add_suffix(&term_btn);
+                            }
                             list_box.append(&row);
                         }
                     }
@@ -421,9 +657,13 @@ impl PreferencesDialog {
             ("auto-download-videos", &*imp.auto_download_videos_row),
             ("send-by-enter", &*imp.send_by_enter_row),
             ("background-mode", &*imp.background_mode_row),
+            ("autostart-in-background", &*imp.autostart_row),
         ] {
             settings.bind(key, row, "active").build();
         }
+        imp.autostart_row.connect_active_notify(|row| {
+            sync_autostart_desktop_file(row.is_active());
+        });
         imp.background_mode_row.connect_active_notify(|row| {
             if !row.is_active() {
                 if let Some(app) = row
@@ -566,5 +806,35 @@ impl PreferencesDialog {
 
     pub(crate) fn session(&self) -> &ui::Session {
         self.imp().session.get().unwrap()
+    }
+}
+
+fn sync_autostart_desktop_file(enabled: bool) {
+    let autostart_dir = glib::user_config_dir().join("autostart");
+    let desktop_path = autostart_dir.join(format!("{}.desktop", config::APP_ID));
+    if enabled {
+        if let Err(e) = std::fs::create_dir_all(&autostart_dir) {
+            log::warn!("Failed to create autostart directory: {e}");
+            return;
+        }
+        let content = format!(
+            "[Desktop Entry]\n\
+             Type=Application\n\
+             Name=Paper Plane Neo\n\
+             Comment=Modern mobile- and touchscreen-first Telegram client\n\
+             Exec=paper-plane-neo --background\n\
+             Icon={}\n\
+             Terminal=false\n\
+             X-GNOME-Autostart-enabled=true\n\
+             X-Purism-FormFactor=Workstation;Mobile;\n",
+            config::APP_ID
+        );
+        if let Err(e) = std::fs::write(&desktop_path, content) {
+            log::warn!("Failed to write autostart file: {e}");
+        }
+    } else if desktop_path.exists() {
+        if let Err(e) = std::fs::remove_file(&desktop_path) {
+            log::warn!("Failed to remove autostart file: {e}");
+        }
     }
 }

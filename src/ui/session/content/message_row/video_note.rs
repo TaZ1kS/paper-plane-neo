@@ -28,6 +28,7 @@ mod imp {
         pub(super) duration_label: RefCell<Option<gtk::Label>>,
         pub(super) indicators: RefCell<Option<ui::MessageIndicators>>,
         pub(super) reactions: RefCell<Option<ui::MessageReactions>>,
+        pub(super) thumbnail: RefCell<Option<gdk::Texture>>,
         pub(super) media_file: RefCell<Option<gtk::MediaFile>>,
     }
 
@@ -151,9 +152,7 @@ mod imp {
         }
 
         fn dispose(&self) {
-            if let Some(media) = self.media_file.borrow_mut().take() {
-                media.set_playing(false);
-            }
+            self.obj().stop_and_release_media();
             if let Some(root_box) = self.root_box.borrow_mut().take() {
                 root_box.unparent();
             }
@@ -162,11 +161,7 @@ mod imp {
 
     impl WidgetImpl for MessageVideoNote {
         fn unmap(&self) {
-            if let Some(media) = self.media_file.borrow().as_ref() {
-                if media.is_playing() {
-                    media.set_playing(false);
-                }
-            }
+            self.obj().stop_and_release_media();
             self.parent_unmap();
         }
     }
@@ -186,9 +181,8 @@ impl ui::MessageBaseExt for MessageVideoNote {
         if imp.message.upgrade().as_ref() == Some(message) {
             return;
         }
-        if let Some(media) = imp.media_file.borrow_mut().take() {
-            media.set_playing(false);
-        }
+        self.stop_and_release_media();
+        imp.thumbnail.replace(None);
 
         if let Some(indicators) = imp.indicators.borrow().as_ref() {
             indicators.set_message(message.upcast_ref());
@@ -231,6 +225,7 @@ impl ui::MessageBaseExt for MessageVideoNote {
                     if let Ok(tex) = gdk::Texture::from_bytes(&glib::Bytes::from_owned(
                         glib::base64_decode(&mini.data),
                     )) {
+                        imp.thumbnail.replace(Some(tex.clone().upcast()));
                         pic.set_paintable(Some(&tex));
                     }
                 }
@@ -295,8 +290,10 @@ impl MessageVideoNote {
                 }
                 match result {
                     Ok(texture) => {
+                        let tex: gdk::Texture = texture.upcast();
+                        obj.imp().thumbnail.replace(Some(tex.clone()));
                         if let Some(pic) = obj.imp().picture.borrow().as_ref() {
-                            pic.set_paintable(Some(&texture));
+                            pic.set_paintable(Some(&tex));
                         }
                     }
                     Err(e) => {
@@ -354,11 +351,31 @@ impl MessageVideoNote {
         }
     }
 
+    fn stop_and_release_media(&self) {
+        let imp = self.imp();
+        if let Some(media) = imp.media_file.borrow_mut().take() {
+            utils::release_media_file(media);
+        }
+        if let Some(pic) = imp.picture.borrow().as_ref() {
+            pic.set_paintable(imp.thumbnail.borrow().as_ref());
+        }
+    }
+
     fn play_file(&self, path: &str) {
+        self.stop_and_release_media();
         let imp = self.imp();
         let media = gtk::MediaFile::for_file(&gio::File::for_path(path));
         crate::audio_player::register_playing(&media);
         media.set_loop(false);
+        media.connect_ended_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |m| {
+                if m.is_ended() {
+                    obj.stop_and_release_media();
+                }
+            }
+        ));
         media.set_playing(true);
         if let Some(pic) = imp.picture.borrow().as_ref() {
             pic.set_paintable(Some(&media));

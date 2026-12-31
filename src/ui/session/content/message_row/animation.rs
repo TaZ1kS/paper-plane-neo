@@ -22,6 +22,8 @@ mod imp {
         pub(super) bubble: RefCell<Option<ui::MessageBubble>>,
         pub(super) picture: RefCell<Option<gtk::Picture>>,
         pub(super) badge: RefCell<Option<gtk::Label>>,
+        pub(super) thumbnail: RefCell<Option<gdk::Texture>>,
+        pub(super) local_path: RefCell<Option<String>>,
         pub(super) media_file: RefCell<Option<gtk::MediaFile>>,
     }
 
@@ -104,9 +106,7 @@ mod imp {
         }
 
         fn dispose(&self) {
-            if let Some(media) = self.media_file.borrow_mut().take() {
-                media.set_playing(false);
-            }
+            self.obj().stop_and_release_media();
             if let Some(bubble) = self.bubble.borrow_mut().take() {
                 bubble.unparent();
             }
@@ -115,19 +115,19 @@ mod imp {
 
     impl WidgetImpl for MessageAnimation {
         fn unmap(&self) {
-            if let Some(media) = self.media_file.borrow().as_ref() {
-                if media.is_playing() {
-                    media.set_playing(false);
-                }
-            }
+            self.obj().stop_and_release_media();
             self.parent_unmap();
         }
 
         fn map(&self) {
             self.parent_map();
-            if gio::Settings::new(crate::config::APP_ID).boolean("autoplay-gifs") {
-                if let Some(media) = self.media_file.borrow().as_ref() {
-                    media.set_playing(true);
+            if utils::app_settings().boolean("autoplay-gifs")
+                && self.media_file.borrow().is_none()
+            {
+                if let Some(path) = self.local_path.borrow().clone() {
+                    if std::path::Path::new(&path).is_file() {
+                        self.obj().play_file(&path);
+                    }
                 }
             }
         }
@@ -148,9 +148,9 @@ impl ui::MessageBaseExt for MessageAnimation {
         if imp.message.upgrade().as_ref() == Some(message) {
             return;
         }
-        if let Some(media) = imp.media_file.borrow_mut().take() {
-            media.set_playing(false);
-        }
+        self.stop_and_release_media();
+        imp.thumbnail.replace(None);
+        imp.local_path.replace(None);
 
         if let Some(bubble) = imp.bubble.borrow().as_ref() {
             bubble.update_from_message(message, false);
@@ -166,25 +166,17 @@ impl ui::MessageBaseExt for MessageAnimation {
                     if let Ok(tex) = gdk::Texture::from_bytes(&glib::Bytes::from_owned(
                         glib::base64_decode(&mini.data),
                     )) {
+                        imp.thumbnail.replace(Some(tex.clone().upcast()));
                         pic.set_paintable(Some(&tex));
                     }
                 }
             }
-            let autoplay = gio::Settings::new(crate::config::APP_ID).boolean("autoplay-gifs");
+            let autoplay = utils::app_settings().boolean("autoplay-gifs");
             if utils::is_valid_local_file(&data.animation.animation) {
-                if autoplay {
-                    self.play_file(&data.animation.animation.local.path);
-                } else {
-                    let media = gtk::MediaFile::for_file(&gio::File::for_path(
-                        &data.animation.animation.local.path,
-                    ));
-                    media.set_loop(true);
-                    media.set_muted(true);
-                    media.set_playing(false);
-                    if let Some(pic) = imp.picture.borrow().as_ref() {
-                        pic.set_paintable(Some(&media));
-                    }
-                    imp.media_file.replace(Some(media));
+                let path = data.animation.animation.local.path;
+                imp.local_path.replace(Some(path.clone()));
+                if autoplay && self.is_mapped() {
+                    self.play_file(&path);
                 }
             } else if autoplay {
                 let session = message.chat_().session_();
@@ -195,7 +187,11 @@ impl ui::MessageBaseExt for MessageAnimation {
                     async move {
                         if let Ok(file) = session.download_file(file_id).await {
                             if utils::is_valid_local_file(&file) {
-                                obj.play_file(&file.local.path);
+                                let path = file.local.path;
+                                obj.imp().local_path.replace(Some(path.clone()));
+                                if obj.is_mapped() {
+                                    obj.play_file(&path);
+                                }
                             }
                         }
                     }
@@ -207,7 +203,18 @@ impl ui::MessageBaseExt for MessageAnimation {
 }
 
 impl MessageAnimation {
+    fn stop_and_release_media(&self) {
+        let imp = self.imp();
+        if let Some(media) = imp.media_file.borrow_mut().take() {
+            utils::release_media_file(media);
+        }
+        if let Some(pic) = imp.picture.borrow().as_ref() {
+            pic.set_paintable(imp.thumbnail.borrow().as_ref());
+        }
+    }
+
     fn play_file(&self, path: &str) {
+        self.stop_and_release_media();
         let imp = self.imp();
         let media = gtk::MediaFile::for_file(&gio::File::for_path(path));
         media.set_loop(true);
@@ -220,9 +227,15 @@ impl MessageAnimation {
     }
 
     fn toggle_or_download(&self) {
-        if let Some(media) = self.imp().media_file.borrow().as_ref() {
-            media.set_playing(!media.is_playing());
+        if self.imp().media_file.borrow().is_some() {
+            self.stop_and_release_media();
             return;
+        }
+        if let Some(path) = self.imp().local_path.borrow().clone() {
+            if std::path::Path::new(&path).is_file() {
+                self.play_file(&path);
+                return;
+            }
         }
         let Some(message) = self.imp().message.upgrade() else {
             return;
@@ -236,7 +249,11 @@ impl MessageAnimation {
                 async move {
                     if let Ok(file) = session.download_file(file_id).await {
                         if utils::is_valid_local_file(&file) {
-                            obj.play_file(&file.local.path);
+                            let path = file.local.path;
+                            obj.imp().local_path.replace(Some(path.clone()));
+                            if obj.is_mapped() {
+                                obj.play_file(&path);
+                            }
                         }
                     }
                 }

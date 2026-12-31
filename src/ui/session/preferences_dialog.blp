@@ -11,6 +11,14 @@ template $PaplPreferencesDialog : Adw.PreferencesDialog {
 
       Adw.ActionRow account_row {
         title: _("Account");
+        subtitle: _("Edit profile name and bio");
+        activatable: true;
+        activated => $on_edit_profile_activated() swapped;
+
+        [suffix]
+        Image {
+          icon-name: "go-next-symbolic";
+        }
       }
 
       Adw.ActionRow active_sessions_row {
@@ -141,7 +149,12 @@ template $PaplPreferencesDialog : Adw.PreferencesDialog {
 
       Adw.SwitchRow background_mode_row {
         title: _("Keep Running in Background");
-        subtitle: _("Stay connected for notifications when window is closed");
+        subtitle: _("Minimize to system tray when closing window");
+      }
+
+      Adw.SwitchRow autostart_row {
+        title: _("Start in Tray on Login");
+        subtitle: _("Launch minimized to tray automatically at login");
       }
     }
 

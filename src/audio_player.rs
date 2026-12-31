@@ -18,3 +18,14 @@ pub(crate) fn register_playing(media: &gtk::MediaFile) {
         cell.replace(Some(media.downgrade()));
     });
 }
+
+/// Pauses any currently playing audio/voice/video-note stream (e.g., when hiding to tray).
+pub(crate) fn pause_active() {
+    CURRENT_MEDIA.with(|cell| {
+        if let Some(prev) = cell.borrow().as_ref().and_then(|w| w.upgrade()) {
+            if prev.is_playing() {
+                prev.set_playing(false);
+            }
+        }
+    });
+}

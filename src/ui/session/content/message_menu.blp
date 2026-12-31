@@ -51,6 +51,18 @@ menu model {
     }
 
     item {
+      label: _("_Copy Link");
+      action: "message-row.copy-link";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("Save _Media…");
+      action: "message-row.save-media";
+      hidden-when: "action-disabled";
+    }
+
+    item {
       label: _("Open");
       action: "message-row.open";
       hidden-when: "action-disabled";

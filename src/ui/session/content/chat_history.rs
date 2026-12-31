@@ -140,6 +140,27 @@ mod imp {
                 },
             );
             klass.install_action_async(
+                "chat-history.toggle-mute",
+                None,
+                |widget, _, _| async move {
+                    widget.toggle_chat_mute().await;
+                },
+            );
+            klass.install_action_async(
+                "chat-history.mark-unread",
+                None,
+                |widget, _, _| async move {
+                    widget.mark_chat_unread().await;
+                },
+            );
+            klass.install_action_async(
+                "chat-history.clear-history",
+                None,
+                |widget, _, _| async move {
+                    widget.show_clear_history_dialog().await;
+                },
+            );
+            klass.install_action_async(
                 "chat-history.leave-chat",
                 None,
                 |widget, _, _| async move {
@@ -1088,6 +1109,73 @@ impl ChatHistory {
         if let Some(chat) = self.chat() {
             haptics::trigger("button-pressed");
             ui::ChatInfoWindow::new(&self.parent_window(), &chat).present();
+        }
+    }
+
+    async fn toggle_chat_mute(&self) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let mut s = chat.notification_settings().0;
+        let is_muted = !s.use_default_mute_for && s.mute_for != 0;
+        s.use_default_mute_for = false;
+        s.mute_for = if is_muted { 0 } else { i32::MAX / 2 };
+        let client_id = chat.session_().client_().id();
+        match tdlib::functions::set_chat_notification_settings(chat.id(), s, client_id).await {
+            Ok(()) => {
+                haptics::trigger("button-pressed");
+                utils::show_toast(
+                    self,
+                    if is_muted {
+                        gettext("Notifications unmuted")
+                    } else {
+                        gettext("Notifications muted")
+                    },
+                );
+            }
+            Err(e) => utils::show_toast(self, e.message),
+        }
+    }
+
+    async fn mark_chat_unread(&self) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let client_id = chat.session_().client_().id();
+        match tdlib::functions::toggle_chat_is_marked_as_unread(chat.id(), true, client_id).await {
+            Ok(()) => {
+                haptics::trigger("button-pressed");
+                utils::show_toast(self, gettext("Marked as unread"));
+            }
+            Err(e) => utils::show_toast(self, e.message),
+        }
+    }
+
+    async fn show_clear_history_dialog(&self) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let Some(window) = self.parent_window() else {
+            return;
+        };
+        let dialog = adw::AlertDialog::new(
+            Some(&gettext("Clear Chat History?")),
+            Some(&gettext("All messages in this chat will be removed.")),
+        );
+        dialog.add_responses(&[("no", &gettext("_Cancel")), ("yes", &gettext("_Clear"))]);
+        dialog.set_default_response(Some("no"));
+        dialog.set_close_response("no");
+        dialog.set_response_appearance("yes", adw::ResponseAppearance::Destructive);
+
+        if dialog.choose_future(&window).await == "yes" {
+            let client_id = chat.session_().client_().id();
+            match tdlib::functions::delete_chat_history(chat.id(), false, false, client_id).await {
+                Ok(()) => {
+                    haptics::trigger("button-pressed");
+                    utils::show_toast(self, gettext("Chat history cleared"));
+                }
+                Err(e) => utils::show_toast(self, e.message),
+            }
         }
     }
 

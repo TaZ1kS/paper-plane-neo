@@ -3,12 +3,12 @@ use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
+use adw::prelude::*;
 use anyhow::anyhow;
 use gettextrs::gettext;
 use glib::clone;
 use gtk::gio;
 use gtk::glib;
-use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
@@ -76,7 +76,9 @@ mod imp {
         #[template_child]
         pub(super) recording_time_label: TemplateChild<gtk::Label>,
         #[template_child]
-        pub(super) select_file_button: TemplateChild<gtk::Button>,
+        pub(super) select_file_button: TemplateChild<gtk::MenuButton>,
+        #[template_child]
+        pub(super) send_options_menu: TemplateChild<gio::MenuModel>,
         #[template_child]
         pub(super) restriction_label: TemplateChild<gtk::Label>,
         #[template_child]
@@ -108,6 +110,19 @@ mod imp {
                     widget.select_file().await;
                 },
             );
+            klass.install_action("chat-action-bar.create-poll", None, |widget, _, _| {
+                widget.show_create_poll_dialog();
+            });
+            klass.install_action_async(
+                "chat-action-bar.send-silent",
+                None,
+                |widget, _, _| async move {
+                    widget.send_text_message_with_options(true, 0).await;
+                },
+            );
+            klass.install_action("chat-action-bar.schedule-message", None, |widget, _, _| {
+                widget.show_schedule_message_dialog();
+            });
             klass.install_action("chat-action-bar.open-sticker-picker", None, |widget, _, _| {
                 widget.open_sticker_picker();
             });
@@ -239,6 +254,8 @@ mod imp {
                         .map(|f| f.0.text.contains(|c: char| !c.is_whitespace()))
                         .unwrap_or_default();
                     obj.action_set_enabled("chat-action-bar.send-message", should_enable);
+                    obj.action_set_enabled("chat-action-bar.send-silent", should_enable);
+                    obj.action_set_enabled("chat-action-bar.schedule-message", should_enable);
                     let is_editing = matches!(obj.imp().state.get(), ChatActionBarState::Editing(_));
                     obj.imp().send_or_mic_stack.set_visible_child_name(
                         if should_enable || is_editing {
@@ -281,6 +298,26 @@ mod imp {
             // The message entry is always empty at this point, so disable the
             // send-message action
             obj.action_set_enabled("chat-action-bar.send-message", false);
+            obj.action_set_enabled("chat-action-bar.send-silent", false);
+            obj.action_set_enabled("chat-action-bar.schedule-message", false);
+
+            // Long-press or right-click on Send opens silent / schedule menu.
+            let send_popover = gtk::PopoverMenu::from_model(Some(&*self.send_options_menu));
+            send_popover.set_parent(&*self.send_message_button);
+            send_popover.set_position(gtk::PositionType::Top);
+            let lp = gtk::GestureLongPress::builder().touch_only(true).build();
+            let pop_lp = send_popover.clone();
+            lp.connect_pressed(move |_, _, _| {
+                haptics::trigger("button-pressed");
+                pop_lp.popup();
+            });
+            self.send_message_button.add_controller(lp);
+            let rc = gtk::GestureClick::builder().button(3).build();
+            let pop_rc = send_popover;
+            rc.connect_pressed(move |_, _, _, _| {
+                pop_rc.popup();
+            });
+            self.send_message_button.add_controller(rc);
 
             self.message_entry.connect_activate(clone!(
                 #[weak]
@@ -879,6 +916,10 @@ impl ChatActionBar {
     }
 
     async fn send_text_message(&self) {
+        self.send_text_message_with_options(false, 0).await;
+    }
+
+    async fn send_text_message_with_options(&self, disable_notification: bool, send_date: i32) {
         if let Some(chat) = self.chat() {
             if let Some(message) = self.compose_text_message().await {
                 let client_id = chat.session_().client_().id();
@@ -898,19 +939,292 @@ impl ChatActionBar {
                 } else {
                     None
                 };
+                let options = if disable_notification || send_date > 0 {
+                    Some(tdlib::types::MessageSendOptions {
+                        suggested_post_info: None,
+                        disable_notification,
+                        from_background: false,
+                        paid_message_star_count: 0,
+                        update_order_of_installed_sticker_sets: false,
+                        scheduling_state: if send_date > 0 {
+                            Some(tdlib::enums::MessageSchedulingState::SendAtDate(
+                                tdlib::types::MessageSchedulingStateSendAtDate {
+                                    send_date,
+                                    repeat_period: 0,
+                                },
+                            ))
+                        } else {
+                            None
+                        },
+                        effect_id: 0,
+                        sending_id: 0,
+                        only_preview: false,
+                    })
+                } else {
+                    None
+                };
 
                 // Send the message
                 haptics::trigger("button-pressed");
-                let result =
-                    tdlib::functions::send_message(chat_id, None, reply_to, None, message, client_id)
-                        .await;
-                if let Err(e) = result {
-                    log::warn!("Error sending a message: {:?}", e);
+                let result = tdlib::functions::send_message(
+                    chat_id, None, reply_to, options, message, client_id,
+                )
+                .await;
+                match result {
+                    Ok(_) => {
+                        if send_date > 0 {
+                            utils::show_toast(self, gettext("Message scheduled"));
+                        } else if disable_notification {
+                            utils::show_toast(self, gettext("Sent silently"));
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("Error sending a message: {:?}", e);
+                        utils::show_toast(self, e.message);
+                    }
                 }
 
                 self.reset();
             }
         }
+    }
+
+    fn show_schedule_message_dialog(&self) {
+        let Some(win) = self.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let dialog = adw::Dialog::builder()
+            .title(gettext("Schedule Message"))
+            .content_width(320)
+            .content_height(300)
+            .build();
+        let tv = adw::ToolbarView::new();
+        tv.add_top_bar(&adw::HeaderBar::new());
+
+        let vbox = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(10)
+            .margin_top(16)
+            .margin_bottom(16)
+            .margin_start(16)
+            .margin_end(16)
+            .build();
+
+        let now = glib::DateTime::now_local()
+            .map(|d| d.to_unix())
+            .unwrap_or(0);
+        let tomorrow_9 = glib::DateTime::now_local()
+            .and_then(|d| d.add_days(1))
+            .and_then(|next| {
+                glib::DateTime::from_local(next.year(), next.month(), next.day_of_month(), 9, 0, 0.0)
+            })
+            .map(|d| d.to_unix())
+            .unwrap_or(now + 86_400);
+
+        for (label, target_ts) in [
+            (gettext("In 15 minutes"), now + 15 * 60),
+            (gettext("In 1 hour"), now + 3600),
+            (gettext("In 3 hours"), now + 3 * 3600),
+            (gettext("Tomorrow 09:00"), tomorrow_9),
+        ] {
+            let btn = gtk::Button::builder().label(&label).build();
+            btn.add_css_class("pill");
+            let ts = target_ts as i32;
+            btn.connect_clicked(clone!(
+                #[weak(rename_to = bar)]
+                self,
+                #[weak]
+                dialog,
+                move |_| {
+                    dialog.close();
+                    utils::spawn(clone!(
+                        #[weak]
+                        bar,
+                        async move {
+                            bar.send_text_message_with_options(false, ts).await;
+                        }
+                    ));
+                }
+            ));
+            vbox.append(&btn);
+        }
+
+        tv.set_content(Some(&vbox));
+        dialog.set_child(Some(&tv));
+        dialog.present(Some(&win));
+    }
+
+    fn show_create_poll_dialog(&self) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let Some(win) = self.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let chat_id = chat.id();
+        let client_id = chat.session_().client_().id();
+
+        let dialog = adw::Dialog::builder()
+            .title(gettext("Create Poll"))
+            .content_width(360)
+            .content_height(480)
+            .build();
+        let tv = adw::ToolbarView::new();
+        let header = adw::HeaderBar::new();
+        let send_btn = gtk::Button::builder().label(gettext("Send")).build();
+        send_btn.add_css_class("suggested-action");
+        header.pack_end(&send_btn);
+        tv.add_top_bar(&header);
+
+        let scrolled = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .build();
+        let vbox = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+
+        let q_list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .build();
+        q_list.add_css_class("boxed-list");
+        let q_row = adw::EntryRow::builder()
+            .title(gettext("Question"))
+            .build();
+        q_list.append(&q_row);
+
+        let opt_list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .build();
+        opt_list.add_css_class("boxed-list");
+        let opt_rows: Rc<RefCell<Vec<adw::EntryRow>>> = Rc::new(RefCell::new(Vec::new()));
+        let add_option = {
+            let opt_list = opt_list.clone();
+            let opt_rows = opt_rows.clone();
+            move || {
+                let n = opt_rows.borrow().len();
+                if n >= 10 {
+                    return;
+                }
+                let r = adw::EntryRow::builder()
+                    .title(format!("{} {}", gettext("Option"), n + 1))
+                    .build();
+                opt_list.append(&r);
+                opt_rows.borrow_mut().push(r);
+            }
+        };
+        add_option();
+        add_option();
+
+        let add_opt_btn = gtk::Button::builder()
+            .label(gettext("+ Add Option"))
+            .halign(gtk::Align::Center)
+            .build();
+        add_opt_btn.add_css_class("pill");
+        let add_opt_cb = add_option.clone();
+        add_opt_btn.connect_clicked(move |_| add_opt_cb());
+
+        let flags_list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .build();
+        flags_list.add_css_class("boxed-list");
+        let anon_row = adw::SwitchRow::builder()
+            .title(gettext("Anonymous Voting"))
+            .active(true)
+            .build();
+        let multi_row = adw::SwitchRow::builder()
+            .title(gettext("Allow Multiple Answers"))
+            .active(false)
+            .build();
+        flags_list.append(&anon_row);
+        flags_list.append(&multi_row);
+
+        vbox.append(&q_list);
+        vbox.append(&opt_list);
+        vbox.append(&add_opt_btn);
+        vbox.append(&flags_list);
+        scrolled.set_child(Some(&vbox));
+        tv.set_content(Some(&scrolled));
+        dialog.set_child(Some(&tv));
+
+        send_btn.connect_clicked(clone!(
+            #[weak(rename_to = bar)]
+            self,
+            #[weak]
+            dialog,
+            #[weak]
+            q_row,
+            #[weak]
+            anon_row,
+            #[weak]
+            multi_row,
+            move |btn| {
+                let question = q_row.text().trim().to_string();
+                let options: Vec<tdlib::types::FormattedText> = opt_rows
+                    .borrow()
+                    .iter()
+                    .map(|r| r.text().trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .map(|text| tdlib::types::FormattedText {
+                        text,
+                        entities: vec![],
+                    })
+                    .collect();
+                if question.is_empty() || options.len() < 2 {
+                    utils::show_toast(&bar, gettext("Enter a question and at least 2 options"));
+                    return;
+                }
+                let is_anonymous = anon_row.is_active();
+                let allow_multiple = multi_row.is_active();
+                let content = tdlib::enums::InputMessageContent::InputMessagePoll(
+                    tdlib::types::InputMessagePoll {
+                        question: tdlib::types::FormattedText {
+                            text: question,
+                            entities: vec![],
+                        },
+                        options,
+                        is_anonymous,
+                        r#type: tdlib::enums::PollType::Regular(tdlib::types::PollTypeRegular {
+                            allow_multiple_answers: allow_multiple,
+                        }),
+                    },
+                );
+                btn.set_sensitive(false);
+                let btn_weak = btn.downgrade();
+                utils::spawn(clone!(
+                    #[weak]
+                    bar,
+                    #[weak]
+                    dialog,
+                    async move {
+                        let res = tdlib::functions::send_message(
+                            chat_id, None, None, None, content, client_id,
+                        )
+                        .await;
+                        if let Some(b) = btn_weak.upgrade() {
+                            b.set_sensitive(true);
+                        }
+                        match res {
+                            Ok(_) => {
+                                haptics::trigger("button-pressed");
+                                dialog.close();
+                            }
+                            Err(e) => utils::show_toast(&bar, e.message),
+                        }
+                    }
+                ));
+            }
+        ));
+
+        dialog.present(Some(&win));
     }
 
     fn is_chat_muted(&self) -> bool {

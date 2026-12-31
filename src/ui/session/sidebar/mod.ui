@@ -4,6 +4,14 @@
   <menu id="primary_menu">
     <section>
       <item>
+        <attribute name="label" translatable="yes">_New Group</attribute>
+        <attribute name="action">session.new-group</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_New Channel</attribute>
+        <attribute name="action">session.new-channel</attribute>
+      </item>
+      <item>
         <attribute name="label" translatable="yes">_Saved Messages</attribute>
         <attribute name="action">session.open-saved-messages</attribute>
       </item>
@@ -24,6 +32,12 @@
       <item>
         <attribute name="label" translatable="yes">_About Paper Plane Neo</attribute>
         <attribute name="action">app.about</attribute>
+      </item>
+    </section>
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">_Quit</attribute>
+        <attribute name="action">app.quit</attribute>
       </item>
     </section>
   </menu>
@@ -53,6 +67,8 @@
                           <object class="GtkButton">
                             <style>
                               <class name="image-button"/>
+                              <class name="flat"/>
+                              <class name="circular"/>
                             </style>
                             <property name="action-name">sidebar.show-sessions</property>
 
@@ -177,6 +193,10 @@
 
                         <child type="end">
                           <object class="GtkMenuButton">
+                            <style>
+                              <class name="flat"/>
+                              <class name="circular"/>
+                            </style>
                             <property name="icon-name">open-menu-symbolic</property>
                             <property name="menu-model">primary_menu</property>
                           </object>
@@ -184,6 +204,10 @@
 
                         <child type="end">
                           <object class="GtkButton">
+                            <style>
+                              <class name="flat"/>
+                              <class name="circular"/>
+                            </style>
                             <property name="action-name">sidebar.start-search</property>
                             <property name="icon-name">system-search-symbolic</property>
                             <property name="tooltip-text" translatable="yes">Search chats</property>

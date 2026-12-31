@@ -112,9 +112,14 @@
       <description>Send message on Enter instead of inserting a newline</description>
     </key>
     <key name="background-mode" type="b">
-      <default>false</default>
+      <default>true</default>
       <summary>Keep Running in Background</summary>
-      <description>Keep the app alive when closing the window to continue receiving notifications</description>
+      <description>Minimize to the system tray when closing the window to continue receiving notifications</description>
+    </key>
+    <key name="autostart-in-background" type="b">
+      <default>false</default>
+      <summary>Start in System Tray on Login</summary>
+      <description>Automatically launch Paper Plane Neo minimized in the system tray at login</description>
     </key>
   </schema>
 </schemalist>

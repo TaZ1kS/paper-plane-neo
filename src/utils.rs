@@ -330,6 +330,11 @@ pub(crate) fn snapshot_swipe_pill(
     snapshot.restore();
 }
 
+pub(crate) fn release_media_file(media: gtk::MediaFile) {
+    media.set_playing(false);
+    media.clear();
+}
+
 pub(crate) fn app_settings() -> gio::Settings {
     thread_local! {
         static SETTINGS: std::cell::OnceCell<gio::Settings> = const { std::cell::OnceCell::new() };

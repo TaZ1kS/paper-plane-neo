@@ -25,7 +25,6 @@ mod imp {
         pub(super) message: glib::WeakRef<model::Message>,
         pub(super) is_animation: Cell<bool>,
         pub(super) loaded_path: RefCell<Option<String>>,
-        pub(super) media_file: RefCell<Option<gtk::MediaFile>>,
         #[template_child]
         pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
         #[template_child]
@@ -88,25 +87,13 @@ mod imp {
         }
 
         fn dispose(&self) {
-            if let Some(media) = self.media_file.borrow_mut().take() {
-                media.set_playing(false);
-            }
             if let (Some(msg), Some(handler_id)) = (self.message.upgrade(), self.handler_id.take()) {
                 msg.disconnect(handler_id);
             }
         }
     }
 
-    impl WidgetImpl for MessageVideo {
-        fn unmap(&self) {
-            if let Some(media) = self.media_file.borrow().as_ref() {
-                if media.is_playing() {
-                    media.set_playing(false);
-                }
-            }
-            self.parent_unmap();
-        }
-    }
+    impl WidgetImpl for MessageVideo {}
     impl ui::MessageBaseImpl for MessageVideo {}
 }
 
@@ -132,9 +119,6 @@ impl ui::MessageBaseExt for MessageVideo {
         }
 
         imp.loaded_path.replace(None);
-        if let Some(media) = imp.media_file.borrow_mut().take() {
-            media.set_playing(false);
-        }
         imp.message_bubble.update_from_message(message, true);
 
         let handler_id = message.connect_content_notify(clone!(
@@ -161,13 +145,14 @@ impl MessageVideo {
     ) {
         let imp = self.imp();
 
-        let (caption, file, aspect_ratio, minithumbnail) =
+        let (caption, file, thumbnail, aspect_ratio, minithumbnail) =
             if let tdlib::enums::MessageContent::MessageAnimation(data) = content {
-                imp.indicator.set_label("GIF");
+                imp.indicator.set_label("▶ GIF");
                 imp.is_animation.set(true);
                 (
                     data.caption,
                     data.animation.animation,
+                    data.animation.thumbnail,
                     utils::safe_aspect_ratio(data.animation.width, data.animation.height),
                     data.animation.minithumbnail,
                 )
@@ -177,6 +162,7 @@ impl MessageVideo {
                 (
                     data.caption,
                     data.video.video,
+                    data.video.thumbnail,
                     utils::safe_aspect_ratio(data.video.width, data.video.height),
                     data.video.minithumbnail,
                 )
@@ -189,55 +175,105 @@ impl MessageVideo {
 
         imp.picture.set_aspect_ratio(aspect_ratio);
 
-        let file_id = file.id;
-        let auto_dl = utils::app_settings().boolean("auto-download-videos");
-        if utils::is_valid_local_file(&file) {
-            self.load_video(&file.local.path, file_id, session, true);
-        } else {
-            imp.picture.set_paintable(
-                minithumbnail
-                    .and_then(|m| {
-                        gdk::Texture::from_bytes(&glib::Bytes::from_owned(glib::base64_decode(
-                            &m.data,
-                        )))
-                        .ok()
-                    })
-                    .as_ref(),
-            );
+        let is_local = utils::is_valid_local_file(&file);
+        if is_local {
+            imp.loaded_path.replace(Some(file.local.path));
+        }
 
-            if auto_dl || imp.is_animation.get() {
+        // Always render a lightweight thumbnail instead of spawning live GStreamer pipelines in chat rows.
+        imp.picture.set_paintable(
+            minithumbnail
+                .and_then(|m| {
+                    gdk::Texture::from_bytes(&glib::Bytes::from_owned(glib::base64_decode(
+                        &m.data,
+                    )))
+                    .ok()
+                })
+                .as_ref(),
+        );
+
+        if let Some(thumb) = thumbnail {
+            let thumb_id = thumb.file.id;
+            let message_id = self.imp().message.upgrade().map(|m| m.id());
+            if utils::is_valid_local_file(&thumb.file) {
+                self.load_thumbnail(thumb.file.local.path, thumb_id, message_id, session, true);
+            } else {
                 utils::spawn(clone!(
                     #[weak(rename_to = obj)]
                     self,
                     #[weak]
                     session,
                     async move {
-                        obj.download_video(file_id, &session, false).await;
+                        if let Ok(f) = session.download_file(thumb_id).await {
+                            obj.load_thumbnail(f.local.path, thumb_id, message_id, &session, false);
+                        }
                     }
                 ));
-            } else {
-                let current = imp.indicator.label().to_string();
-                if !current.starts_with('▶') {
-                    imp.indicator.set_label(&format!("▶ {current}"));
-                }
             }
+        }
+
+        let file_id = file.id;
+        let auto_dl = utils::app_settings().boolean("auto-download-videos");
+        if !is_local && (auto_dl || imp.is_animation.get()) {
+            utils::spawn(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                #[weak]
+                session,
+                async move {
+                    if let Ok(f) = session.download_file(file_id).await {
+                        if utils::is_valid_local_file(&f) {
+                            obj.imp().loaded_path.replace(Some(f.local.path));
+                        }
+                    }
+                }
+            ));
         }
     }
 
-    async fn download_video(
+    fn load_thumbnail(
         &self,
+        path: String,
         file_id: i32,
+        expected_msg_id: Option<i64>,
         session: &model::ClientStateSession,
         allow_retry: bool,
     ) {
-        match session.download_file(file_id).await {
-            Ok(file) => {
-                self.load_video(&file.local.path, file_id, session, allow_retry);
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            session,
+            async move {
+                let result = gtk::gio::spawn_blocking(move || utils::decode_image_from_path(&path))
+                    .await
+                    .unwrap();
+                if expected_msg_id.is_some()
+                    && obj.imp().message.upgrade().map(|m| m.id()) != expected_msg_id
+                {
+                    return;
+                }
+                match result {
+                    Ok(texture) => {
+                        obj.imp().picture.set_paintable(Some(&texture));
+                    }
+                    Err(e) => {
+                        log::warn!("Failed to decode video thumbnail: {e:?}");
+                        if allow_retry {
+                            if let Ok(f) = session.download_file(file_id).await {
+                                obj.load_thumbnail(
+                                    f.local.path,
+                                    file_id,
+                                    expected_msg_id,
+                                    &session,
+                                    false,
+                                );
+                            }
+                        }
+                    }
+                }
             }
-            Err(e) => {
-                log::warn!("Failed to download a video: {e:?}");
-            }
-        }
+        ));
     }
 
     fn on_video_tapped(&self) {
@@ -277,6 +313,7 @@ impl MessageVideo {
         }
 
         let session = msg.chat_().session_();
+        let prev_label = imp.indicator.label().to_string();
         imp.indicator.set_label("…");
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
@@ -286,80 +323,19 @@ impl MessageVideo {
             #[weak]
             session,
             async move {
-                if let Ok(file) = session.download_file(file_id).await {
-                    if utils::is_valid_local_file(&file) {
+                match session.download_file(file_id).await {
+                    Ok(file) if utils::is_valid_local_file(&file) => {
                         let path = file.local.path;
-                        obj.load_video(&path, file_id, &session, false);
+                        obj.imp().loaded_path.replace(Some(path.clone()));
+                        obj.imp().indicator.set_label(&prev_label);
                         ui::MediaViewer::present_video(&window, &path, caption);
                     }
-                }
-            }
-        ));
-    }
-
-    fn load_video(
-        &self,
-        path: &str,
-        file_id: i32,
-        session: &model::ClientStateSession,
-        allow_retry: bool,
-    ) {
-        let imp = self.imp();
-        imp.loaded_path.replace(Some(path.to_string()));
-
-        let media = gtk::MediaFile::for_filename(path);
-        media.set_muted(true);
-        media.set_loop(true);
-
-        media.connect_prepared_notify(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            move |media| {
-                let ratio = media.intrinsic_aspect_ratio();
-                if ratio.is_finite() && ratio > 0.0 {
-                    obj.imp().picture.set_aspect_ratio(ratio);
-                }
-            }
-        ));
-
-        if allow_retry {
-            let retried = std::cell::Cell::new(false);
-            media.connect_error_notify(clone!(
-                #[weak(rename_to = obj)]
-                self,
-                #[weak]
-                session,
-                move |media| {
-                    if media.error().is_some() && !retried.replace(true) {
-                        utils::spawn(clone!(
-                            #[weak]
-                            obj,
-                            #[weak]
-                            session,
-                            async move {
-                                obj.download_video(file_id, &session, false).await;
-                            }
-                        ));
+                    _ => {
+                        obj.imp().indicator.set_label(&prev_label);
                     }
                 }
-            ));
-        }
-
-        media.play();
-
-        if !imp.is_animation.get() {
-            media.connect_timestamp_notify(clone!(
-                #[weak(rename_to = obj)]
-                self,
-                move |media| {
-                    let time = (media.duration() - media.timestamp()) / i64::pow(10, 6);
-                    obj.update_remaining_time(time);
-                }
-            ));
-        }
-
-        imp.picture.set_paintable(Some(&media));
-        imp.media_file.replace(Some(media));
+            }
+        ));
     }
 
     fn update_remaining_time(&self, time: i64) {
@@ -370,9 +346,10 @@ impl MessageVideo {
 
         if hours > 0 {
             imp.indicator
-                .set_label(&format!("{hours}:{minutes:02}:{seconds:02}"));
+                .set_label(&format!("▶ {hours}:{minutes:02}:{seconds:02}"));
         } else {
-            imp.indicator.set_label(&format!("{minutes}:{seconds:02}"));
+            imp.indicator
+                .set_label(&format!("▶ {minutes}:{seconds:02}"));
         }
     }
 }

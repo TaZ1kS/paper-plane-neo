@@ -110,6 +110,12 @@ mod imp {
             klass.install_action("message-row.unpin", None, move |widget, _, _| {
                 widget.toggle_pin(false)
             });
+            klass.install_action("message-row.copy-link", None, move |widget, _, _| {
+                widget.copy_message_link()
+            });
+            klass.install_action("message-row.save-media", None, move |widget, _, _| {
+                widget.save_message_media()
+            });
             klass.install_action(
                 "message-row.react",
                 Some(glib::VariantTy::STRING),
@@ -494,6 +500,123 @@ impl Row {
         }
     }
 
+    fn extract_media_file_info(&self) -> Option<(i32, String)> {
+        let msg = self.message().downcast::<model::Message>().ok()?;
+        match msg.content().0 {
+            tdlib::enums::MessageContent::MessagePhoto(mut p) => {
+                let sz = p
+                    .photo
+                    .sizes
+                    .iter()
+                    .position(|s| s.r#type == "y")
+                    .map(|i| p.photo.sizes.swap_remove(i))
+                    .or_else(|| p.photo.sizes.pop())?;
+                Some((sz.photo.id, "photo.jpg".to_string()))
+            }
+            tdlib::enums::MessageContent::MessageVideo(v) => Some((
+                v.video.video.id,
+                if v.video.file_name.is_empty() {
+                    "video.mp4".to_string()
+                } else {
+                    v.video.file_name
+                },
+            )),
+            tdlib::enums::MessageContent::MessageDocument(d) => Some((
+                d.document.document.id,
+                if d.document.file_name.is_empty() {
+                    "document".to_string()
+                } else {
+                    d.document.file_name
+                },
+            )),
+            tdlib::enums::MessageContent::MessageAudio(a) => Some((
+                a.audio.audio.id,
+                if a.audio.file_name.is_empty() {
+                    "audio.mp3".to_string()
+                } else {
+                    a.audio.file_name
+                },
+            )),
+            tdlib::enums::MessageContent::MessageVoiceNote(v) => {
+                Some((v.voice_note.voice.id, "voice.oga".to_string()))
+            }
+            tdlib::enums::MessageContent::MessageVideoNote(v) => {
+                Some((v.video_note.video.id, "video_note.mp4".to_string()))
+            }
+            _ => None,
+        }
+    }
+
+    fn copy_message_link(&self) {
+        let Ok(message) = self.message().downcast::<model::Message>() else {
+            return;
+        };
+        let chat_id = message.chat_().id();
+        let message_id = message.id();
+        let client_id = message.chat_().session_().client_().id();
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                match tdlib::functions::get_message_link(
+                    chat_id, message_id, 0, false, false, client_id,
+                )
+                .await
+                {
+                    Ok(tdlib::enums::MessageLink::MessageLink(ml)) => {
+                        obj.clipboard().set_text(&ml.link);
+                        haptics::trigger("button-pressed");
+                        utils::show_toast(&obj, gettext("Link copied"));
+                    }
+                    Err(e) => utils::show_toast(&obj, e.message),
+                }
+            }
+        ));
+    }
+
+    fn save_message_media(&self) {
+        let Some((file_id, suggested_name)) = self.extract_media_file_info() else {
+            return;
+        };
+        let Ok(message) = self.message().downcast::<model::Message>() else {
+            return;
+        };
+        let Some(window) = self.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let session = message.chat_().session_();
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            window,
+            #[weak]
+            session,
+            async move {
+                let Ok(file) = session.download_file(file_id).await else {
+                    utils::show_toast(&obj, gettext("Failed to download media"));
+                    return;
+                };
+                let src = gio::File::for_path(&file.local.path);
+                let dlg = gtk::FileDialog::builder()
+                    .title(gettext("Save Media"))
+                    .initial_name(&suggested_name)
+                    .build();
+                dlg.save(Some(&window), gio::Cancellable::NONE, move |res| {
+                    if let Ok(dest) = res {
+                        let _ = src.copy(
+                            &dest,
+                            gio::FileCopyFlags::OVERWRITE,
+                            gio::Cancellable::NONE,
+                            None,
+                        );
+                        haptics::trigger("button-pressed");
+                    }
+                });
+            }
+        ));
+    }
+
     fn toggle_pin(&self, pin: bool) {
         let Ok(message) = self.message().downcast::<model::Message>() else {
             return;
@@ -549,6 +672,10 @@ impl Row {
             self.add_css_class("grouped-continuation");
         } else {
             self.remove_css_class("grouped-continuation");
+        }
+        if let Some(avatar) = self.imp().avatar.borrow().as_ref() {
+            avatar.set_opacity(if grouped { 0.0 } else { 1.0 });
+            avatar.set_can_target(!grouped);
         }
         if let Some(content) = self.imp().content.borrow().as_ref() {
             if let Some(bubble) = find_message_bubble(content) {
@@ -794,6 +921,13 @@ impl Row {
             self.action_set_enabled("message-row.select-text", has_text);
             self.action_set_enabled("message-row.forward", true);
             self.action_set_enabled("message-row.select", true);
+            let is_supergroup =
+                matches!(message.chat_().chat_type(), model::ChatType::Supergroup(_));
+            self.action_set_enabled("message-row.copy-link", is_supergroup);
+            self.action_set_enabled(
+                "message-row.save-media",
+                self.extract_media_file_info().is_some(),
+            );
             self.action_set_enabled("message-row.pin", !message.is_pinned());
             self.action_set_enabled("message-row.unpin", message.is_pinned());
             self.action_set_enabled("message-row.react", true);
@@ -809,6 +943,8 @@ impl Row {
             self.action_set_enabled("message-row.select", false);
             self.action_set_enabled("message-row.pin", false);
             self.action_set_enabled("message-row.unpin", false);
+            self.action_set_enabled("message-row.copy-link", false);
+            self.action_set_enabled("message-row.save-media", false);
             self.action_set_enabled("message-row.react", false);
             self.action_set_enabled("message-row.delete", false);
             self.action_set_enabled("message-row.revoke-delete", false);

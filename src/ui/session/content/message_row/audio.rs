@@ -242,7 +242,7 @@ mod imp {
                 src.remove();
             }
             if let Some(media) = self.media_file.borrow_mut().take() {
-                media.set_playing(false);
+                utils::release_media_file(media);
             }
             if let Some(bubble) = self.bubble.borrow_mut().take() {
                 bubble.unparent();
@@ -437,7 +437,10 @@ impl MessageAudio {
             src.remove();
         }
         if let Some(media) = imp.media_file.borrow_mut().take() {
-            media.set_playing(false);
+            utils::release_media_file(media);
+        }
+        if let Some(btn) = imp.play_button.borrow().as_ref() {
+            btn.set_icon_name("media-playback-start-symbolic");
         }
         self.set_visual_progress(0.0);
     }
@@ -525,6 +528,15 @@ impl MessageAudio {
                     } else {
                         "media-playback-start-symbolic"
                     });
+                }
+            }
+        ));
+        media.connect_ended_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |m| {
+                if m.is_ended() {
+                    obj.stop_playback();
                 }
             }
         ));

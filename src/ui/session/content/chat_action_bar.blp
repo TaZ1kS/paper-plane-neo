@@ -1,6 +1,28 @@
 using Gtk 4.0;
 using Adw 1;
 
+menu attach_menu {
+  item {
+    label: _("Photo / Video / File");
+    action: "chat-action-bar.select-file";
+  }
+  item {
+    label: _("Create Poll");
+    action: "chat-action-bar.create-poll";
+  }
+}
+
+menu send_options_menu {
+  item {
+    label: _("Send Without Sound");
+    action: "chat-action-bar.send-silent";
+  }
+  item {
+    label: _("Schedule Message…");
+    action: "chat-action-bar.schedule-message";
+  }
+}
+
 template $PaplChatActionBar  {
   layout-manager: BoxLayout {};
 
@@ -60,20 +82,22 @@ template $PaplChatActionBar  {
           spacing: 4;
           styles ["toolbar"]
 
-          Button select_file_button {
-            styles ["circular"]
+          MenuButton select_file_button {
+            styles ["circular", "flat"]
 
             valign: end;
-            action-name: "chat-action-bar.select-file";
+            direction: up;
+            menu-model: attach_menu;
             icon-name: "mail-attachment-symbolic";
+            tooltip-text: _("Attach or create poll");
           }
 
           Button sticker_picker_button {
-            styles ["circular"]
+            styles ["circular", "flat"]
 
             valign: end;
             action-name: "chat-action-bar.open-sticker-picker";
-            icon-name: "emoji-people-symbolic";
+            icon-name: "emoji-objects-symbolic";
             tooltip-text: _("Stickers & GIFs");
           }
 
@@ -106,6 +130,7 @@ template $PaplChatActionBar  {
 
                 action-name: "chat-action-bar.send-message";
                 icon-name: "go-up-symbolic";
+                tooltip-text: _("Send (hold for silent / schedule)");
               };
             }
           }
