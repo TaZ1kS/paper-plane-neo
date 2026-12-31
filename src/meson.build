@@ -44,6 +44,10 @@ if cargo_home == ''
 endif
 cargo_env = [ 'CARGO_HOME=' + cargo_home ]
 
+cargo_build_target = run_command('sh', '-c', 'printf %s "${CARGO_BUILD_TARGET:-}"', check: true).stdout().strip()
+cargo_target_flag = cargo_build_target != '' ? '--target ' + cargo_build_target : ''
+cargo_out_subpath = cargo_build_target != '' ? cargo_build_target / rust_target : rust_target
+
 custom_target(
   'cargo-build',
   build_by_default: true,
@@ -55,14 +59,15 @@ custom_target(
   depends: resources,
   command: [
     'sh', '-c',
-    'CARGO_HOME="$1" "$2" build --manifest-path "$3" --target-dir "$4" $5 && cp "$4/$6/$7" "$8"',
+    'CARGO_HOME="$1" "$2" build --manifest-path "$3" --target-dir "$4" $5 $6 && cp "$4/$7/$8" "$9"',
     'sh',
     cargo_home,
     cargo.full_path(),
     meson.project_source_root() / 'Cargo.toml',
     cargo_target_dir,
     get_option('profile') == 'default' ? '--release' : '',
-    rust_target,
+    cargo_target_flag,
+    cargo_out_subpath,
     meson.project_name(),
     '@OUTPUT@',
   ]

@@ -3,6 +3,8 @@ build/
 _build/
 _build-x86/
 _build-x86-rel/
+_build-arm64-cross/
+_build-arm64-cross-rel/
 out/
 builddir/
 build-aux/app

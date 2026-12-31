@@ -30,7 +30,7 @@ if [[ -f "$BIN" ]]; then
     if command -v patchelf >/dev/null 2>&1; then
         patchelf --set-rpath '$ORIGIN/../lib/paper-plane-neo' "$BIN"
     fi
-    strip --strip-unneeded "$BIN" || true
+    "${STRIP:-strip}" --strip-unneeded "$BIN" || true
 fi
 
 # Install mobile Wayland/Phosh launcher wrapper.
