@@ -178,6 +178,7 @@ impl Sticker {
                 imp.aspect_ratio
                     .set(utils::safe_aspect_ratio(texture.width(), texture.height()));
                 let picture = gtk::Picture::new();
+                picture.set_can_shrink(true);
                 picture.set_paintable(Some(&texture));
                 self.set_child(Some(picture.upcast()));
                 return;
@@ -215,10 +216,21 @@ impl Sticker {
         session: &model::ClientStateSession,
     ) {
         if let Some(thumb) = thumbnail {
+            let is_raster = matches!(
+                thumb.format,
+                tdlib::enums::ThumbnailFormat::Jpeg
+                    | tdlib::enums::ThumbnailFormat::Png
+                    | tdlib::enums::ThumbnailFormat::Webp
+            );
+            if !is_raster {
+                self.show_emoji_fallback();
+                return;
+            }
             if !thumb.file.local.path.is_empty() {
                 if let Some(tex) = utils::get_cached_small_texture(&thumb.file.local.path) {
                     self.imp().thumbnail_texture.replace(Some(tex.clone()));
                     let picture = gtk::Picture::new();
+                    picture.set_can_shrink(true);
                     picture.set_paintable(Some(&tex));
                     self.set_child(Some(picture.upcast()));
                     return;
@@ -255,6 +267,7 @@ impl Sticker {
                             obj.imp().thumbnail_texture.replace(Some(tex.clone()));
                             if obj.imp().media_file.borrow().is_none() {
                                 let picture = gtk::Picture::new();
+                                picture.set_can_shrink(true);
                                 picture.set_paintable(Some(&tex));
                                 obj.set_child(Some(picture.upcast()));
                             }
@@ -285,16 +298,6 @@ impl Sticker {
                 self.release_media();
                 return;
             }
-
-            // Ensure at most one WebM sticker runs a GStreamer pipeline at any time.
-            ACTIVE_WEBM_STICKER.with(|slot| {
-                if let Some(prev) = slot.borrow().upgrade() {
-                    if prev != *self {
-                        prev.release_media();
-                    }
-                }
-                slot.borrow().set(Some(self));
-            });
 
             if let Some(path) = imp.webm_path.borrow().clone() {
                 if std::path::Path::new(&path).is_file() {
@@ -386,9 +389,7 @@ impl Sticker {
                 let animation = rlt::Animation::from_filename(&path);
                 animation.set_loop(looped);
                 animation.use_cache(looped);
-                if self.is_mapped() {
-                    animation.play();
-                }
+                animation.play();
                 animation.upcast()
             }
             tdlib::enums::StickerFormat::Webp => {
@@ -409,6 +410,7 @@ impl Sticker {
                             self.queue_resize();
                         }
                         let picture = gtk::Picture::new();
+                        picture.set_can_shrink(true);
                         picture.set_paintable(Some(&texture));
                         picture.upcast()
                     }
@@ -443,6 +445,15 @@ impl Sticker {
 
     fn start_webm(&self, path: &str, looped: bool) {
         self.release_media();
+        // Ensure at most one WebM sticker runs a GStreamer pipeline at any time.
+        ACTIVE_WEBM_STICKER.with(|slot| {
+            if let Some(prev) = slot.borrow().upgrade() {
+                if prev != *self {
+                    prev.release_media();
+                }
+            }
+            slot.borrow().set(Some(self));
+        });
         let picture = if let Some(pic) = self
             .imp()
             .child
@@ -454,6 +465,7 @@ impl Sticker {
             pic
         } else {
             let pic = gtk::Picture::new();
+            pic.set_can_shrink(true);
             self.set_child(Some(pic.clone().upcast()));
             pic
         };
@@ -466,9 +478,10 @@ impl Sticker {
     }
 
     fn release_media(&self) {
-        if let Some(media) = self.imp().media_file.borrow_mut().take() {
-            utils::release_media_file(media);
-        }
+        let Some(media) = self.imp().media_file.borrow_mut().take() else {
+            return;
+        };
+        utils::release_media_file(media);
         ACTIVE_WEBM_STICKER.with(|slot| {
             let is_me = slot
                 .borrow()
@@ -490,6 +503,7 @@ impl Sticker {
         } else if self.imp().is_webm.get() {
             if let Some(tex) = thumb {
                 let pic = gtk::Picture::new();
+                pic.set_can_shrink(true);
                 pic.set_paintable(Some(&tex));
                 self.set_child(Some(pic.upcast()));
             }

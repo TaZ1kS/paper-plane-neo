@@ -249,6 +249,8 @@ pub(crate) fn decode_image_from_path(path: &str) -> Result<gdk::MemoryTexture, D
 
     let dynamic_image = ImageReader::open(path)
         .map_err(DecodeError::IoError)?
+        .with_guessed_format()
+        .map_err(DecodeError::IoError)?
         .decode()
         .map_err(DecodeError::ImageError)?;
     let (memory_format, layout, data) = match dynamic_image {

@@ -313,7 +313,9 @@ impl StickerPicker {
                 big_sticker.set_longer_side_size(160);
                 big_sticker.set_halign(gtk::Align::Center);
                 big_sticker.update_sticker(st.clone(), true, session.clone());
-                big_sticker.play_animation();
+                big_sticker.connect_map(|s| {
+                    s.play_animation();
+                });
                 vbox.append(&big_sticker);
 
                 let actions = gtk::Box::builder()
@@ -972,6 +974,12 @@ fn load_raster_into_picture(
     file: tdlib::types::File,
     session: &model::ClientStateSession,
 ) {
+    if !file.local.path.is_empty() {
+        if let Some(tex) = utils::get_cached_small_texture(&file.local.path) {
+            pic.set_paintable(Some(&tex));
+            return;
+        }
+    }
     let file_id = file.id;
     let pic_weak = pic.downgrade();
     let session_weak = session.downgrade();
@@ -990,12 +998,17 @@ fn load_raster_into_picture(
         let Some(path) = path else {
             return;
         };
+        let path_key = path.clone();
         let decoded = gio::spawn_blocking(move || utils::decode_image_from_path(&path))
             .await
             .ok()
             .and_then(Result::ok);
-        if let (Some(pic), Some(tex)) = (pic_weak.upgrade(), decoded) {
-            pic.set_paintable(Some(&tex));
+        if let Some(mem_tex) = decoded {
+            let tex: gdk::Texture = mem_tex.upcast();
+            utils::put_cached_small_texture(path_key, tex.clone());
+            if let Some(pic) = pic_weak.upgrade() {
+                pic.set_paintable(Some(&tex));
+            }
         }
     });
 }
