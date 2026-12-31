@@ -75,5 +75,5 @@ chmod +x packaging/droidian/paper-plane-neo-droidian packaging/droidian/build-dr
 ./packaging/droidian/build-droidian-deb.sh out/install "$DEB_VERSION" arm64 out/deb "$TDLIB_DIR"
 
 echo "=== Verifying .deb contents ==="
-dpkg-deb -c out/deb/*.deb | head -n 60
+dpkg-deb -c out/deb/*.deb | sed -n '1,60p'
 ls -lh out/deb/*.deb
