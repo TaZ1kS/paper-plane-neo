@@ -37,6 +37,8 @@ mod imp {
         pub(super) has_more_history: Cell<bool>,
         pub(super) sticky: Cell<bool>,
         pub(super) pending_scroll_offset_from_bottom: Cell<Option<f64>>,
+        pub(super) pending_prev_upper: Cell<f64>,
+        pub(super) last_vadj_value: Cell<f64>,
         pub(super) viewed_message_ids: RefCell<HashSet<i64>>,
         pub(super) viewed_message_ids_changed: Cell<bool>,
         pub(super) viewed_flush_scheduled: Cell<bool>,
@@ -53,6 +55,7 @@ mod imp {
         pub(super) back_swipe_threshold_crossed: Cell<bool>,
         pub(super) back_snap_animating: Cell<bool>,
         pub(super) back_axis_locked: Cell<i8>,
+        pub(super) back_swipe_allowed: Cell<bool>,
         pub(super) chat_subtitle_signals: OnceCell<glib::SignalGroup>,
         pub(super) user_subtitle_signals: OnceCell<glib::SignalGroup>,
         pub(super) basic_group_subtitle_signals: OnceCell<glib::SignalGroup>,
@@ -260,8 +263,20 @@ mod imp {
             back_drag.connect_drag_begin(clone!(
                 #[weak]
                 obj,
-                move |_, _, _| {
-                    obj.imp().back_axis_locked.set(0);
+                move |gesture, _, _| {
+                    let imp = obj.imp();
+                    let is_collapsed = obj
+                        .ancestor(ui::Session::static_type())
+                        .and_downcast::<ui::Session>()
+                        .is_some_and(|s| s.is_collapsed());
+                    let allowed = utils::app_settings().boolean("swipe-to-back") && is_collapsed;
+                    imp.back_swipe_allowed.set(allowed);
+                    if !allowed {
+                        imp.back_axis_locked.set(-1);
+                        gesture.set_state(gtk::EventSequenceState::Denied);
+                    } else {
+                        imp.back_axis_locked.set(0);
+                    }
                 }
             ));
             back_drag.connect_drag_update(clone!(
@@ -269,23 +284,15 @@ mod imp {
                 obj,
                 move |gesture, offset_x, offset_y| {
                     let imp = obj.imp();
-                    let is_collapsed = obj
-                        .ancestor(ui::Session::static_type())
-                        .and_downcast::<ui::Session>()
-                        .is_some_and(|s| s.is_collapsed());
-                    if !utils::app_settings().boolean("swipe-to-back") || !is_collapsed {
-                        gesture.set_state(gtk::EventSequenceState::Denied);
-                        return;
-                    }
                     let lock = imp.back_axis_locked.get();
                     if lock == -1 {
                         return;
                     }
                     if lock == 0 {
-                        if offset_x > 16.0 && offset_x > offset_y.abs() * 1.5 {
+                        if offset_x > 20.0 && offset_x > offset_y.abs() * 2.0 {
                             imp.back_axis_locked.set(1);
                             gesture.set_state(gtk::EventSequenceState::Claimed);
-                        } else if offset_x < -12.0 || offset_y.abs() > 14.0 {
+                        } else if offset_x < -6.0 || offset_y.abs() > 6.0 {
                             imp.back_axis_locked.set(-1);
                             gesture.set_state(gtk::EventSequenceState::Denied);
                             return;
@@ -293,7 +300,7 @@ mod imp {
                             return;
                         }
                     }
-                    if offset_x > 16.0 {
+                    if offset_x > 20.0 {
                         imp.back_swipe_offset_x
                             .set((offset_x * 0.55).clamp(0.0, 96.0) as f32);
                         obj.queue_draw();
@@ -314,10 +321,10 @@ mod imp {
                     let imp = obj.imp();
                     let was_locked = imp.back_axis_locked.replace(0) == 1;
                     let triggered = was_locked
+                        && imp.back_swipe_allowed.get()
                         && (imp.back_swipe_threshold_crossed.get()
-                            || (offset_x >= 72.0 && offset_x > offset_y.abs() * 1.5));
-                    let enabled = utils::app_settings().boolean("swipe-to-back");
-                    if triggered && enabled {
+                            || (offset_x >= 72.0 && offset_x > offset_y.abs() * 2.0));
+                    if triggered {
                         imp.back_swipe_offset_x.set(0.0);
                         imp.back_swipe_threshold_crossed.set(false);
                         obj.queue_draw();
@@ -393,16 +400,21 @@ mod imp {
                 #[weak]
                 obj,
                 move |adj| {
-                    obj.view_messages();
-
                     let imp = obj.imp();
+                    let val = adj.value();
+                    let prev_val = imp.last_vadj_value.replace(val);
+                    let scrolling_up = val + 0.5 < prev_val;
 
                     if imp.is_loading_messages.get() {
                         return;
                     }
 
-                    let at_bottom = adj.upper() <= adj.page_size()
-                        || adj.value() + adj.page_size() >= adj.upper() - 60.0;
+                    let at_bottom = if !imp.is_auto_scrolling.get() && scrolling_up {
+                        false
+                    } else {
+                        adj.upper() <= adj.page_size()
+                            || val + adj.page_size() >= adj.upper() - 24.0
+                    };
 
                     if imp.is_auto_scrolling.get() {
                         if at_bottom {
@@ -413,7 +425,11 @@ mod imp {
                         obj.set_sticky(at_bottom);
 
                         // Auto-hide mobile on-screen keyboard when scrolling up to read history.
-                        if !at_bottom && !imp.is_loading_messages.get() && !imp.is_auto_scrolling.get() {
+                        if scrolling_up
+                            && !at_bottom
+                            && !imp.is_loading_messages.get()
+                            && !imp.is_auto_scrolling.get()
+                        {
                             if let Some(root) = obj.root() {
                                 if root
                                     .focus()
@@ -424,15 +440,13 @@ mod imp {
                             }
                         }
 
-                        // Trigger loading older messages when scrolling near the top.
-                        if adj.value() > 300.0 || !imp.has_more_history.get() {
+                        // Trigger loading older messages well before hitting the top edge.
+                        if val >= 800.0 || !imp.has_more_history.get() {
                             return;
                         }
 
-                        if let Some(model) = imp.model.borrow().as_ref() {
+                        if let Some(model) = imp.model.borrow().clone() {
                             imp.is_loading_messages.set(true);
-                            imp.pending_scroll_offset_from_bottom
-                                .set(Some((adj.upper() - adj.value()).max(0.0)));
 
                             utils::spawn(clone!(
                                 #[weak]
@@ -440,13 +454,24 @@ mod imp {
                                 #[weak]
                                 model,
                                 async move {
-                                    let res = model.load_older_messages(30).await;
+                                    let res = model.fetch_older_messages(30).await;
                                     let imp = obj.imp();
-                                    imp.is_loading_messages.set(false);
+
+                                    if imp.model.borrow().as_ref() != Some(&model) {
+                                        imp.is_loading_messages.set(false);
+                                        return;
+                                    }
 
                                     match res {
-                                        Ok(true) => {}
-                                        Ok(false) => {
+                                        Ok(messages) if !messages.is_empty() => {
+                                            if let Some(adj) = imp.list_view.vadjustment() {
+                                                imp.pending_prev_upper.set(adj.upper());
+                                                imp.pending_scroll_offset_from_bottom
+                                                    .set(Some((adj.upper() - adj.value()).max(0.0)));
+                                            }
+                                            model.prepend_messages(messages);
+                                        }
+                                        Ok(_) => {
                                             imp.has_more_history.set(false);
                                             imp.pending_scroll_offset_from_bottom.set(None);
                                         }
@@ -458,6 +483,8 @@ mod imp {
                                             imp.pending_scroll_offset_from_bottom.set(None);
                                         }
                                     }
+
+                                    imp.is_loading_messages.set(false);
                                 }
                             ));
                         }
@@ -470,12 +497,25 @@ mod imp {
                 obj,
                 move |adj| {
                     let imp = obj.imp();
-                    if let Some(offset_from_bottom) = imp.pending_scroll_offset_from_bottom.take() {
-                        let new_val = (adj.upper() - offset_from_bottom)
-                            .clamp(0.0, (adj.upper() - adj.page_size()).max(0.0));
-                        adj.set_value(new_val);
-                    } else if obj.sticky() || imp.is_auto_scrolling.get() {
-                        obj.scroll_down();
+                    if imp.pending_scroll_offset_from_bottom.get().is_some()
+                        && adj.upper() > imp.pending_prev_upper.get() + 0.5
+                    {
+                        if let Some(offset_from_bottom) =
+                            imp.pending_scroll_offset_from_bottom.take()
+                        {
+                            let new_val = (adj.upper() - offset_from_bottom)
+                                .clamp(0.0, (adj.upper() - adj.page_size()).max(0.0));
+                            imp.last_vadj_value.set(new_val);
+                            adj.set_value(new_val);
+                        }
+                    } else if (obj.sticky() || imp.is_auto_scrolling.get())
+                        && !imp.is_loading_messages.get()
+                    {
+                        imp.is_auto_scrolling.set(true);
+                        let target = (adj.upper() - adj.page_size()).max(0.0);
+                        imp.last_vadj_value.set(target);
+                        adj.set_value(target);
+                        imp.is_auto_scrolling.set(false);
                     }
                 }
             ));
@@ -723,7 +763,6 @@ impl ChatHistory {
         let start_offset = imp.back_swipe_offset_x.get();
         if start_offset.abs() <= 0.5 {
             imp.back_swipe_offset_x.set(0.0);
-            self.queue_draw();
             return;
         }
         if imp.back_snap_animating.replace(true) {
@@ -756,20 +795,13 @@ impl ChatHistory {
         });
     }
 
-    pub(crate) fn is_grouped_with_previous(&self, message_id: i64) -> bool {
+    pub(crate) fn row_grouping_flags(&self, message_id: i64) -> (bool, bool) {
         self.imp()
             .model
             .borrow()
             .as_ref()
-            .is_some_and(|m| m.is_grouped_with_previous(message_id))
-    }
-
-    pub(crate) fn is_same_album_as_previous(&self, message_id: i64) -> bool {
-        self.imp()
-            .model
-            .borrow()
-            .as_ref()
-            .is_some_and(|m| m.is_same_album_as_previous(message_id))
+            .map(|m| m.row_grouping_flags(message_id))
+            .unwrap_or((false, false))
     }
 
     pub(crate) fn is_selection_mode(&self) -> bool {
@@ -2002,7 +2034,9 @@ impl ChatHistory {
             }
         }
         if let Some(adj) = imp.list_view.vadjustment() {
-            adj.set_value((adj.upper() - adj.page_size()).max(0.0));
+            let target = (adj.upper() - adj.page_size()).max(0.0);
+            imp.last_vadj_value.set(target);
+            adj.set_value(target);
         }
         imp.is_auto_scrolling.set(false);
         self.set_sticky(true);
@@ -2222,7 +2256,7 @@ where
 
 fn refresh_message_rows_recursive(widget: &gtk::Widget) {
     if let Some(row) = widget.downcast_ref::<ui::MessageRow>() {
-        row.refresh_row_state();
+        row.force_refresh_row_state();
         return;
     }
     let mut child = widget.first_child();

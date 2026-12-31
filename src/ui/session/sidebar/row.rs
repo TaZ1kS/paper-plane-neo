@@ -33,6 +33,7 @@ mod imp {
         pub(super) swipe_threshold_crossed: Cell<i8>,
         pub(super) snap_animating: Cell<bool>,
         pub(super) drag_axis_lock: Cell<i8>,
+        pub(super) drag_allowed: Cell<bool>,
         #[template_child]
         pub(super) drag_gesture: TemplateChild<gtk::GestureDrag>,
         #[template_child]
@@ -107,27 +108,29 @@ mod imp {
 
         #[template_callback]
         fn on_drag_begin(&self, _x: f64, _y: f64) {
-            self.drag_axis_lock.set(0);
+            let allowed = utils::app_settings().boolean("swipe-chat-actions");
+            self.drag_allowed.set(allowed);
+            if !allowed {
+                self.drag_axis_lock.set(-1);
+                self.drag_gesture.set_state(gtk::EventSequenceState::Denied);
+            } else {
+                self.drag_axis_lock.set(0);
+            }
         }
 
         #[template_callback]
         fn on_drag_update(&self, offset_x: f64, offset_y: f64) {
-            let obj = self.obj();
-            if !utils::app_settings().boolean("swipe-chat-actions") {
-                self.drag_gesture.set_state(gtk::EventSequenceState::Denied);
-                return;
-            }
             let lock = self.drag_axis_lock.get();
             if lock == -1 {
                 return;
             }
             if lock == 0 {
-                if offset_x.abs() > 16.0 && offset_x.abs() > offset_y.abs() * 1.5 {
+                if offset_x.abs() > 16.0 && offset_x.abs() > offset_y.abs() * 2.0 {
                     self.drag_axis_lock.set(1);
                     // Claim sequence so ListView doesn't open the chat on release.
                     self.drag_gesture
                         .set_state(gtk::EventSequenceState::Claimed);
-                } else if offset_y.abs() > 14.0 {
+                } else if offset_y.abs() > 6.0 {
                     self.drag_axis_lock.set(-1);
                     self.drag_gesture.set_state(gtk::EventSequenceState::Denied);
                     return;
@@ -135,6 +138,7 @@ mod imp {
                     return;
                 }
             }
+            let obj = self.obj();
             let visual = (offset_x * 0.85).clamp(-84.0, 84.0) as f32;
             self.swipe_offset_x.set(visual);
             obj.queue_draw();
@@ -311,14 +315,14 @@ impl Row {
 
     fn animate_swipe_snap_back(&self) {
         let imp = self.imp();
-        self.remove_css_class("swipe-action-archive");
-        self.remove_css_class("swipe-action-read");
-        imp.swipe_threshold_crossed.set(0);
+        if imp.swipe_threshold_crossed.replace(0) != 0 {
+            self.remove_css_class("swipe-action-archive");
+            self.remove_css_class("swipe-action-read");
+        }
 
         let start_offset = imp.swipe_offset_x.get();
         if start_offset.abs() <= 0.5 {
             imp.swipe_offset_x.set(0.0);
-            self.queue_draw();
             return;
         }
         if imp.snap_animating.replace(true) {
@@ -880,7 +884,12 @@ fn sender_label(message: model::Message) -> Option<String> {
 fn message_thumbnail_texture(message: model::Message) -> Option<gdk::Texture> {
     use tdlib::enums::MessageContent::*;
 
-    match message.content().0 {
+    let cache_key = format!("mini:{}", message.id());
+    if let Some(tex) = utils::get_cached_small_texture(&cache_key) {
+        return Some(tex);
+    }
+
+    let mini = match message.content().0 {
         MessageAnimation(data) => data.animation.minithumbnail,
         MessageAudio(data) => data.audio.album_cover_minithumbnail,
         MessageChatChangePhoto(data) => data.photo.minithumbnail,
@@ -888,13 +897,14 @@ fn message_thumbnail_texture(message: model::Message) -> Option<gdk::Texture> {
         MessagePhoto(data) => data.photo.minithumbnail,
         MessageVideo(data) => data.video.minithumbnail,
         _ => None,
-    }
-    .map(|thumbnail| {
-        gdk::Texture::from_bytes(&glib::Bytes::from_owned(glib::base64_decode(
-            &thumbnail.data,
-        )))
-        .unwrap()
-    })
+    }?;
+
+    let tex = gdk::Texture::from_bytes(&glib::Bytes::from_owned(glib::base64_decode(
+        &mini.data,
+    )))
+    .ok()?;
+    utils::put_cached_small_texture(cache_key, tex.clone());
+    Some(tex)
 }
 
 fn draft_message_text(message: tdlib::types::DraftMessage) -> String {

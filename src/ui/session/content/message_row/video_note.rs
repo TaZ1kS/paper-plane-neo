@@ -234,6 +234,16 @@ impl ui::MessageBaseExt for MessageVideoNote {
                 let session = message.chat_().session_();
                 let thumb_id = thumb.file.id;
                 let message_id = message.id();
+                if !thumb.file.local.path.is_empty() {
+                    if let Some(tex) = utils::get_cached_small_texture(&thumb.file.local.path) {
+                        imp.thumbnail.replace(Some(tex.clone()));
+                        if let Some(pic) = imp.picture.borrow().as_ref() {
+                            pic.set_paintable(Some(&tex));
+                        }
+                        self.notify("message");
+                        return;
+                    }
+                }
                 if utils::is_valid_local_file(&thumb.file) {
                     self.load_thumbnail(thumb.file.local.path, thumb_id, message_id, session, true);
                 } else {
@@ -276,6 +286,7 @@ impl MessageVideoNote {
             #[weak]
             session,
             async move {
+                let path_key = path.clone();
                 let result = gio::spawn_blocking(move || utils::decode_image_from_path(&path))
                     .await
                     .unwrap();
@@ -291,6 +302,7 @@ impl MessageVideoNote {
                 match result {
                     Ok(texture) => {
                         let tex: gdk::Texture = texture.upcast();
+                        utils::put_cached_small_texture(path_key, tex.clone());
                         obj.imp().thumbnail.replace(Some(tex.clone()));
                         if let Some(pic) = obj.imp().picture.borrow().as_ref() {
                             pic.set_paintable(Some(&tex));

@@ -40,7 +40,7 @@ impl StickerPicker {
 
         let dialog = adw::Dialog::builder()
             .title(gettext("Stickers & GIFs"))
-            .content_width(380)
+            .content_width(350)
             .content_height(520)
             .follows_content_size(false)
             .build();
@@ -313,6 +313,7 @@ impl StickerPicker {
                 big_sticker.set_longer_side_size(160);
                 big_sticker.set_halign(gtk::Align::Center);
                 big_sticker.update_sticker(st.clone(), true, session.clone());
+                big_sticker.play_animation();
                 vbox.append(&big_sticker);
 
                 let actions = gtk::Box::builder()

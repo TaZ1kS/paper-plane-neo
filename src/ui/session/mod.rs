@@ -378,7 +378,7 @@ impl Session {
 
         let dialog = adw::Dialog::builder()
             .title(gettextrs::gettext("New Group"))
-            .content_width(360)
+            .content_width(340)
             .content_height(480)
             .build();
         let tv = adw::ToolbarView::new();

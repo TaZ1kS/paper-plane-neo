@@ -395,7 +395,7 @@ impl PreferencesDialog {
 
         let dialog = adw::Dialog::builder()
             .title(gettext("Active Sessions"))
-            .content_width(360)
+            .content_width(340)
             .content_height(460)
             .build();
 

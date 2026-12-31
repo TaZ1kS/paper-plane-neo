@@ -76,6 +76,8 @@ mod imp {
         pub(super) swipe_threshold_crossed: Cell<bool>,
         pub(super) snap_animating: Cell<bool>,
         pub(super) drag_axis_lock: Cell<i8>,
+        pub(super) drag_allowed: Cell<bool>,
+        pub(super) last_refreshed_msg_id: Cell<i64>,
         #[template_child]
         pub(super) drag_gesture: TemplateChild<gtk::GestureDrag>,
     }
@@ -200,7 +202,17 @@ mod imp {
     impl WidgetImpl for Row {
         fn map(&self) {
             self.parent_map();
-            self.obj().refresh_row_state();
+            let obj = self.obj();
+            let current_id = self
+                .message
+                .borrow()
+                .as_ref()
+                .and_then(|o| o.downcast_ref::<model::Message>())
+                .map(|m| m.id())
+                .unwrap_or(0);
+            if current_id == 0 || self.last_refreshed_msg_id.get() != current_id {
+                obj.refresh_row_state();
+            }
         }
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
@@ -290,25 +302,30 @@ impl Row {
 
     #[template_callback]
     fn on_drag_begin(&self, _x: f64, _y: f64) {
-        self.imp().drag_axis_lock.set(0);
+        let imp = self.imp();
+        let allowed =
+            utils::app_settings().boolean("swipe-to-reply") && self.can_reply_to_message();
+        imp.drag_allowed.set(allowed);
+        if !allowed {
+            imp.drag_axis_lock.set(-1);
+            imp.drag_gesture.set_state(gtk::EventSequenceState::Denied);
+        } else {
+            imp.drag_axis_lock.set(0);
+        }
     }
 
     #[template_callback]
     fn on_drag_update(&self, offset_x: f64, offset_y: f64) {
         let imp = self.imp();
-        if !self.can_reply_to_message() || !utils::app_settings().boolean("swipe-to-reply") {
-            imp.drag_gesture.set_state(gtk::EventSequenceState::Denied);
-            return;
-        }
         let lock = imp.drag_axis_lock.get();
         if lock == -1 {
             return;
         }
         if lock == 0 {
-            if offset_x < -14.0 && offset_x.abs() > offset_y.abs() * 1.5 {
+            if offset_x < -16.0 && offset_x.abs() > offset_y.abs() * 2.0 {
                 imp.drag_axis_lock.set(1);
                 imp.drag_gesture.set_state(gtk::EventSequenceState::Claimed);
-            } else if offset_x > 12.0 || offset_y.abs() > 14.0 {
+            } else if offset_x > 6.0 || offset_y.abs() > 6.0 {
                 imp.drag_axis_lock.set(-1);
                 imp.drag_gesture.set_state(gtk::EventSequenceState::Denied);
                 return;
@@ -317,7 +334,7 @@ impl Row {
             }
         }
         // Horizontal axis lock (leftward swipe-to-reply) with zero-layout GPU translate.
-        if offset_x < -14.0 {
+        if offset_x < -16.0 {
             let visual = if offset_x >= -56.0 {
                 offset_x as f32
             } else {
@@ -342,13 +359,11 @@ impl Row {
         let imp = self.imp();
         let was_locked = imp.drag_axis_lock.replace(0) == 1;
         let triggered = was_locked
+            && imp.drag_allowed.get()
             && (imp.swipe_threshold_crossed.get()
-                || (offset_x <= -56.0 && offset_x.abs() > offset_y.abs() * 1.5));
+                || (offset_x <= -56.0 && offset_x.abs() > offset_y.abs() * 2.0));
         self.animate_swipe_snap_back();
-        if triggered
-            && self.can_reply_to_message()
-            && utils::app_settings().boolean("swipe-to-reply")
-        {
+        if triggered {
             self.reply();
         }
     }
@@ -361,13 +376,13 @@ impl Row {
 
     fn animate_swipe_snap_back(&self) {
         let imp = self.imp();
-        self.remove_css_class("swipe-reply-ready");
-        imp.swipe_threshold_crossed.set(false);
+        if imp.swipe_threshold_crossed.replace(false) {
+            self.remove_css_class("swipe-reply-ready");
+        }
 
         let start_offset = imp.swipe_offset_x.get();
         if start_offset.abs() <= 0.5 {
             imp.swipe_offset_x.set(0.0);
-            self.queue_draw();
             return;
         }
         if imp.snap_animating.replace(true) {
@@ -661,11 +676,17 @@ impl Row {
         ));
     }
 
+    pub(crate) fn force_refresh_row_state(&self) {
+        self.imp().last_refreshed_msg_id.set(0);
+        self.refresh_row_state();
+    }
+
     pub(crate) fn refresh_row_state(&self) {
         let Some(msg_obj) = self.imp().message.borrow().clone() else {
             return;
         };
         let Some(msg) = msg_obj.downcast_ref::<model::Message>() else {
+            self.imp().last_refreshed_msg_id.set(0);
             self.remove_css_class("grouped-continuation");
             self.remove_css_class("album-continuation");
             self.remove_css_class("selected-message");
@@ -678,7 +699,7 @@ impl Row {
             return;
         };
 
-        let grouped = history.is_grouped_with_previous(msg.id());
+        let (grouped, same_album) = history.row_grouping_flags(msg.id());
         if grouped {
             self.add_css_class("grouped-continuation");
         } else {
@@ -694,7 +715,7 @@ impl Row {
             }
         }
 
-        if history.is_same_album_as_previous(msg.id()) {
+        if same_album {
             self.add_css_class("album-continuation");
         } else {
             self.remove_css_class("album-continuation");
@@ -705,6 +726,7 @@ impl Row {
         } else {
             self.remove_css_class("selected-message");
         }
+        self.imp().last_refreshed_msg_id.set(msg.id());
     }
 
     fn reply(&self) {
@@ -841,6 +863,7 @@ impl Row {
                     }
                 };
 
+                avatar.set_visible(true);
                 if message.chat_().is_own_chat() {
                     match message.forward_info().unwrap().origin() {
                         model::MessageForwardOrigin::User(user) => {
@@ -868,9 +891,8 @@ impl Row {
                 }
             } else {
                 if let Some(avatar) = imp.avatar.borrow().as_ref() {
-                    avatar.unparent();
+                    avatar.set_visible(false);
                 }
-                imp.avatar.replace(None);
             }
         }
 
@@ -889,11 +911,9 @@ impl Row {
         }
 
         imp.message.replace(Some(message));
+        imp.last_refreshed_msg_id.set(0);
 
         self.refresh_row_state();
-
-        // TODO: Update actions when needed (e.g. chat permissions change)
-        self.update_actions();
 
         self.notify("message");
     }
@@ -922,7 +942,7 @@ impl Row {
         }
     }
 
-    fn update_actions(&self) {
+    pub(crate) fn update_actions(&self) {
         self.action_set_enabled("message-row.reply", self.can_reply_to_message());
         self.action_set_enabled("message-row.edit", self.can_edit_message());
 

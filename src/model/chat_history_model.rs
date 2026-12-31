@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::sync::OnceLock;
 
@@ -32,6 +33,8 @@ mod imp {
         pub(super) unread_divider_inserted: Cell<bool>,
         /// Chronological order: oldest item at index 0, newest item at index `len - 1`.
         pub(super) list: RefCell<VecDeque<model::ChatHistoryItem>>,
+        /// Cached `(grouped_with_previous, same_album_as_previous)` per message ID.
+        pub(super) grouping_cache: RefCell<HashMap<i64, (bool, bool)>>,
     }
 
     #[glib::object_subclass]
@@ -123,10 +126,11 @@ impl ChatHistoryModel {
         obj
     }
 
-    /// Loads older messages from this chat history.
-    ///
-    /// Returns `true` when more messages can be loaded.
-    pub(crate) async fn load_older_messages(&self, limit: i32) -> Result<bool, ChatHistoryError> {
+    /// Fetches older messages from TDLib without mutating the list model yet.
+    pub(crate) async fn fetch_older_messages(
+        &self,
+        limit: i32,
+    ) -> Result<Vec<model::Message>, ChatHistoryError> {
         let imp = self.imp();
 
         if imp.is_loading.get() {
@@ -142,7 +146,7 @@ impl ChatHistoryModel {
             .unwrap_or_default();
 
         let Some(chat) = imp.chat.upgrade() else {
-            return Ok(false);
+            return Ok(Vec::new());
         };
 
         imp.is_loading.set(true);
@@ -157,14 +161,48 @@ impl ChatHistoryModel {
 
         imp.is_loading.set(false);
 
-        let messages = result.map_err(ChatHistoryError::Tdlib)?;
+        result.map_err(ChatHistoryError::Tdlib)
+    }
 
+    /// Prepends already-fetched older messages into the list model.
+    ///
+    /// Returns `true` when at least one message was provided.
+    pub(crate) fn prepend_messages(&self, messages: Vec<model::Message>) -> bool {
         if messages.is_empty() {
-            return Ok(false);
+            return false;
         }
-
         self.prepend(messages);
-        Ok(true)
+        true
+    }
+
+    /// Loads older messages from this chat history.
+    ///
+    /// Returns `true` when more messages can be loaded.
+    pub(crate) async fn load_older_messages(&self, limit: i32) -> Result<bool, ChatHistoryError> {
+        let messages = self.fetch_older_messages(limit).await?;
+        Ok(self.prepend_messages(messages))
+    }
+
+    fn update_grouping_at(
+        list: &VecDeque<model::ChatHistoryItem>,
+        cache: &mut HashMap<i64, (bool, bool)>,
+        idx: usize,
+    ) {
+        let Some(curr) = list.get(idx).and_then(|item| item.message()) else {
+            return;
+        };
+        let flags = if idx == 0 {
+            (false, false)
+        } else if let Some(prev) = list.get(idx - 1).and_then(|item| item.message()) {
+            let grouped =
+                curr.sender().id() == prev.sender().id() && (curr.date() - prev.date()).abs() < 300;
+            let same_album =
+                curr.media_album_id() != 0 && curr.media_album_id() == prev.media_album_id();
+            (grouped, same_album)
+        } else {
+            (false, false)
+        };
+        cache.insert(curr.id(), flags);
     }
 
     /// Appends a single new message at the bottom (end) of the chronological list.
@@ -201,6 +239,8 @@ impl ChatHistoryModel {
 
             list.push_back(new_item);
             added += 1;
+            let mut cache = imp.grouping_cache.borrow_mut();
+            Self::update_grouping_at(&list, &mut cache, list.len() - 1);
             (pos, added)
         };
 
@@ -291,6 +331,11 @@ impl ChatHistoryModel {
             for item in prefix.into_iter().rev() {
                 list.push_front(item);
             }
+            let mut cache = imp.grouping_cache.borrow_mut();
+            let update_end = (added as usize + 2).min(list.len());
+            for i in 0..update_end {
+                Self::update_grouping_at(&list, &mut cache, i);
+            }
             (removed, added)
         };
 
@@ -333,6 +378,15 @@ impl ChatHistoryModel {
                 }
             }
 
+            let mut cache = imp.grouping_cache.borrow_mut();
+            cache.remove(&target_id);
+            if pos < list.len() {
+                Self::update_grouping_at(&list, &mut cache, pos);
+            }
+            if pos + 1 < list.len() {
+                Self::update_grouping_at(&list, &mut cache, pos + 1);
+            }
+
             (pos as u32, removed)
         };
 
@@ -353,38 +407,13 @@ impl ChatHistoryModel {
             .map(|i| i as u32)
     }
 
-    pub(crate) fn is_grouped_with_previous(&self, message_id: i64) -> bool {
-        let list = self.imp().list.borrow();
-        let Some(idx) = list
-            .iter()
-            .position(|item| item.message().is_some_and(|m| m.id() == message_id))
-        else {
-            return false;
-        };
-        if idx == 0 {
-            return false;
-        }
-        let (Some(curr), Some(prev)) = (list[idx].message(), list[idx - 1].message()) else {
-            return false;
-        };
-        curr.sender().id() == prev.sender().id() && (curr.date() - prev.date()).abs() < 300
-    }
-
-    pub(crate) fn is_same_album_as_previous(&self, message_id: i64) -> bool {
-        let list = self.imp().list.borrow();
-        let Some(idx) = list
-            .iter()
-            .position(|item| item.message().is_some_and(|m| m.id() == message_id))
-        else {
-            return false;
-        };
-        if idx == 0 {
-            return false;
-        }
-        let (Some(curr), Some(prev)) = (list[idx].message(), list[idx - 1].message()) else {
-            return false;
-        };
-        curr.media_album_id() != 0 && curr.media_album_id() == prev.media_album_id()
+    pub(crate) fn row_grouping_flags(&self, message_id: i64) -> (bool, bool) {
+        self.imp()
+            .grouping_cache
+            .borrow()
+            .get(&message_id)
+            .copied()
+            .unwrap_or((false, false))
     }
 
     pub(crate) fn ordered_messages(

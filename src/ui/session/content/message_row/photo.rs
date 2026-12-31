@@ -257,6 +257,15 @@ impl MessagePhoto {
 
             let auto_dl = utils::app_settings().boolean("auto-download-photos");
             if utils::is_valid_local_file(&photo_size.photo) {
+                if let Some(tex) = utils::get_cached_media_texture(&photo_size.photo.local.path) {
+                    imp.loaded_path
+                        .replace(Some(photo_size.photo.local.path.clone()));
+                    imp.loaded_texture.replace(Some(tex.clone()));
+                    imp.picture
+                        .set_aspect_ratio(utils::safe_aspect_ratio(tex.width(), tex.height()));
+                    imp.picture.set_paintable(Some(&tex));
+                    return;
+                }
                 self.load_photo(photo_size.photo.local.path, file_id, session, true);
             } else {
                 imp.picture.set_paintable(
@@ -329,15 +338,18 @@ impl MessagePhoto {
                     if obj.message_id().filter(|id| *id == message_id).is_some() {
                         match result {
                             Ok(texture) => {
+                                let tex: gdk::Texture = texture.upcast();
+                                utils::put_cached_media_texture(
+                                    path_for_viewer.clone(),
+                                    tex.clone(),
+                                );
                                 obj.imp().loaded_path.replace(Some(path_for_viewer));
-                                obj.imp()
-                                    .loaded_texture
-                                    .replace(Some(texture.clone().upcast()));
+                                obj.imp().loaded_texture.replace(Some(tex.clone()));
                                 obj.imp().picture.set_aspect_ratio(utils::safe_aspect_ratio(
-                                    texture.width(),
-                                    texture.height(),
+                                    tex.width(),
+                                    tex.height(),
                                 ));
-                                obj.imp().picture.set_paintable(Some(&texture));
+                                obj.imp().picture.set_paintable(Some(&tex));
                             }
                             Err(e) => {
                                 log::warn!("Error decoding a photo: {e:?}");

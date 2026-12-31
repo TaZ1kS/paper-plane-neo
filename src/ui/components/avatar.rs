@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -5,6 +6,7 @@ use std::sync::OnceLock;
 use adw::subclass::prelude::*;
 use glib::clone;
 use gtk::gdk;
+use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::CompositeTemplate;
@@ -21,6 +23,7 @@ mod imp {
     pub(crate) struct Avatar {
         /// A `Chat` or `User`
         pub(super) item: RefCell<Option<glib::Object>>,
+        pub(super) avatar_file_id: Cell<i32>,
         pub(super) user_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) chat_signal_group: OnceCell<glib::SignalGroup>,
         #[template_child]
@@ -182,13 +185,27 @@ impl Avatar {
     fn load_image(&self, avatar: Option<model::Avatar>, session: model::ClientStateSession) {
         if let Some(avatar) = avatar {
             let file = avatar.0;
-            if utils::is_valid_local_file(&file) {
-                if let Ok(texture) = gdk::Texture::from_filename(&file.local.path) {
+            let file_id = file.id;
+            self.imp().avatar_file_id.set(file_id);
+
+            if !file.local.path.is_empty() {
+                if let Some(texture) = utils::get_cached_small_texture(&file.local.path) {
                     self.imp().avatar.set_custom_image(Some(&texture));
                     return;
                 }
             }
-            let file_id = file.id;
+
+            if utils::is_valid_local_file(&file) {
+                let path = file.local.path;
+                utils::spawn(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    async move {
+                        obj.decode_and_apply_avatar(path, file_id).await;
+                    }
+                ));
+                return;
+            }
 
             utils::spawn(clone!(
                 #[weak(rename_to = obj)]
@@ -200,13 +217,35 @@ impl Avatar {
                 }
             ));
         } else {
+            self.imp().avatar_file_id.set(0);
             self.imp().avatar.set_custom_image(gdk::Paintable::NONE);
+        }
+    }
+
+    async fn decode_and_apply_avatar(&self, path: String, file_id: i32) {
+        let path_key = path.clone();
+        let Ok(result) = gio::spawn_blocking(move || utils::decode_image_from_path(&path)).await
+        else {
+            return;
+        };
+        match result {
+            Ok(mem_tex) => {
+                let texture: gdk::Texture = mem_tex.upcast();
+                utils::put_cached_small_texture(path_key, texture.clone());
+                if self.imp().avatar_file_id.get() == file_id {
+                    self.imp().avatar.set_custom_image(Some(&texture));
+                }
+            }
+            Err(e) => {
+                log::warn!("Failed to decode avatar: {e:?}");
+            }
         }
     }
 
     fn update_avatar(&self) {
         let imp = self.imp();
 
+        imp.avatar_file_id.set(0);
         imp.avatar.set_custom_image(gdk::Paintable::NONE);
         imp.avatar.set_icon_name(None);
         imp.avatar.set_show_initials(true);
@@ -250,10 +289,14 @@ impl Avatar {
     async fn download_avatar(&self, file_id: i32, session: &model::ClientStateSession) {
         match session.download_file(file_id).await {
             Ok(file) => {
-                if let Ok(texture) = gdk::Texture::from_filename(&file.local.path) {
-                    self.imp().avatar.set_custom_image(Some(&texture));
-                } else {
-                    log::warn!("Failed to decode avatar from {}", file.local.path);
+                if !file.local.path.is_empty() {
+                    if let Some(texture) = utils::get_cached_small_texture(&file.local.path) {
+                        if self.imp().avatar_file_id.get() == file_id {
+                            self.imp().avatar.set_custom_image(Some(&texture));
+                        }
+                        return;
+                    }
+                    self.decode_and_apply_avatar(file.local.path, file_id).await;
                 }
             }
             Err(e) => {
@@ -267,6 +310,10 @@ impl Avatar {
     }
 
     pub(crate) fn set_item(&self, item: Option<glib::Object>) {
+        if self.item() == item {
+            return;
+        }
+
         let imp = self.imp();
 
         imp.chat_signal_group.get().unwrap().set_target(

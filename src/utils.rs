@@ -1,3 +1,6 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::future::Future;
 use std::ops::Deref;
 use std::path::PathBuf;
@@ -328,6 +331,61 @@ pub(crate) fn snapshot_swipe_pill(
         &[gdk::RGBA::new(1.0, 1.0, 1.0, icon_alpha.clamp(0.0, 1.0))],
     );
     snapshot.restore();
+}
+
+struct TextureLru {
+    entries: HashMap<String, gdk::Texture>,
+    order: VecDeque<String>,
+    cap: usize,
+}
+
+impl TextureLru {
+    fn new(cap: usize) -> Self {
+        Self {
+            entries: HashMap::with_capacity(cap),
+            order: VecDeque::with_capacity(cap),
+            cap,
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<gdk::Texture> {
+        self.entries.get(key).cloned()
+    }
+
+    fn put(&mut self, key: String, texture: gdk::Texture) {
+        if self.entries.contains_key(&key) {
+            self.entries.insert(key, texture);
+            return;
+        }
+        if self.entries.len() >= self.cap {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, texture);
+    }
+}
+
+thread_local! {
+    static SMALL_TEXTURE_CACHE: RefCell<TextureLru> = RefCell::new(TextureLru::new(256));
+    static MEDIA_TEXTURE_CACHE: RefCell<TextureLru> = RefCell::new(TextureLru::new(32));
+}
+
+pub(crate) fn get_cached_small_texture(key: &str) -> Option<gdk::Texture> {
+    SMALL_TEXTURE_CACHE.with(|cache| cache.borrow().get(key))
+}
+
+pub(crate) fn put_cached_small_texture(key: String, texture: gdk::Texture) {
+    SMALL_TEXTURE_CACHE.with(|cache| cache.borrow_mut().put(key, texture));
+}
+
+pub(crate) fn get_cached_media_texture(key: &str) -> Option<gdk::Texture> {
+    MEDIA_TEXTURE_CACHE.with(|cache| cache.borrow().get(key))
+}
+
+pub(crate) fn put_cached_media_texture(key: String, texture: gdk::Texture) {
+    MEDIA_TEXTURE_CACHE.with(|cache| cache.borrow_mut().put(key, texture));
 }
 
 pub(crate) fn release_media_file(media: gtk::MediaFile) {

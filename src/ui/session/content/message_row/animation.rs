@@ -13,6 +13,10 @@ use crate::ui;
 use crate::ui::MessageBaseExt;
 use crate::utils;
 
+thread_local! {
+    static ACTIVE_GIF: RefCell<glib::WeakRef<MessageAnimation>> = RefCell::new(glib::WeakRef::new());
+}
+
 mod imp {
     use super::*;
 
@@ -76,7 +80,7 @@ mod imp {
             picture.add_css_class("gif-picture");
 
             let badge = gtk::Label::builder()
-                .label("GIF")
+                .label("▶ GIF")
                 .halign(gtk::Align::Start)
                 .valign(gtk::Align::Start)
                 .margin_start(8)
@@ -118,19 +122,6 @@ mod imp {
             self.obj().stop_and_release_media();
             self.parent_unmap();
         }
-
-        fn map(&self) {
-            self.parent_map();
-            if utils::app_settings().boolean("autoplay-gifs")
-                && self.media_file.borrow().is_none()
-            {
-                if let Some(path) = self.local_path.borrow().clone() {
-                    if std::path::Path::new(&path).is_file() {
-                        self.obj().play_file(&path);
-                    }
-                }
-            }
-        }
     }
     impl ui::MessageBaseImpl for MessageAnimation {}
 }
@@ -152,6 +143,9 @@ impl ui::MessageBaseExt for MessageAnimation {
         imp.thumbnail.replace(None);
         imp.local_path.replace(None);
 
+        if let Some(badge) = imp.badge.borrow().as_ref() {
+            badge.set_label("▶ GIF");
+        }
         if let Some(bubble) = imp.bubble.borrow().as_ref() {
             bubble.update_from_message(message, false);
         }
@@ -162,35 +156,73 @@ impl ui::MessageBaseExt for MessageAnimation {
                 bubble.set_label(utils::parse_formatted_text(data.caption));
             }
             if let Some(pic) = imp.picture.borrow().as_ref() {
-                if let Some(mini) = data.animation.minithumbnail {
+                let mini_key = format!("mini:{}", message.id());
+                if let Some(cached) = utils::get_cached_small_texture(&mini_key) {
+                    imp.thumbnail.replace(Some(cached.clone()));
+                    pic.set_paintable(Some(&cached));
+                } else if let Some(mini) = data.animation.minithumbnail {
                     if let Ok(tex) = gdk::Texture::from_bytes(&glib::Bytes::from_owned(
                         glib::base64_decode(&mini.data),
                     )) {
-                        imp.thumbnail.replace(Some(tex.clone().upcast()));
+                        utils::put_cached_small_texture(mini_key, tex.clone());
+                        imp.thumbnail.replace(Some(tex.clone()));
                         pic.set_paintable(Some(&tex));
                     }
                 }
             }
-            let autoplay = utils::app_settings().boolean("autoplay-gifs");
             if utils::is_valid_local_file(&data.animation.animation) {
-                let path = data.animation.animation.local.path;
-                imp.local_path.replace(Some(path.clone()));
-                if autoplay && self.is_mapped() {
-                    self.play_file(&path);
+                imp.local_path
+                    .replace(Some(data.animation.animation.local.path));
+            }
+
+            if let Some(thumb) = data.animation.thumbnail {
+                let message_id = message.id();
+                if !thumb.file.local.path.is_empty() {
+                    if let Some(tex) = utils::get_cached_small_texture(&thumb.file.local.path) {
+                        imp.thumbnail.replace(Some(tex.clone()));
+                        if let Some(pic) = imp.picture.borrow().as_ref() {
+                            pic.set_paintable(Some(&tex));
+                        }
+                        self.notify("message");
+                        return;
+                    }
                 }
-            } else if autoplay {
+                let thumb_id = thumb.file.id;
+                let local_thumb =
+                    utils::is_valid_local_file(&thumb.file).then_some(thumb.file.local.path);
                 let session = message.chat_().session_();
-                let file_id = data.animation.animation.id;
                 utils::spawn(clone!(
                     #[weak(rename_to = obj)]
                     self,
+                    #[weak]
+                    session,
                     async move {
-                        if let Ok(file) = session.download_file(file_id).await {
-                            if utils::is_valid_local_file(&file) {
-                                let path = file.local.path;
-                                obj.imp().local_path.replace(Some(path.clone()));
-                                if obj.is_mapped() {
-                                    obj.play_file(&path);
+                        let path = match local_thumb {
+                            Some(p) => p,
+                            None => match session.download_file(thumb_id).await {
+                                Ok(f) if utils::is_valid_local_file(&f) => f.local.path,
+                                _ => return,
+                            },
+                        };
+                        let path_key = path.clone();
+                        let Ok(result) =
+                            gio::spawn_blocking(move || utils::decode_image_from_path(&path)).await
+                        else {
+                            return;
+                        };
+                        if let Ok(mem_tex) = result {
+                            let tex: gdk::Texture = mem_tex.upcast();
+                            utils::put_cached_small_texture(path_key, tex.clone());
+                            let still_valid = obj.imp().media_file.borrow().is_none()
+                                && obj
+                                    .imp()
+                                    .message
+                                    .upgrade()
+                                    .is_some_and(|m| m.id() == message_id);
+                            if still_valid {
+                                obj.imp().thumbnail.replace(Some(tex.clone()));
+                                if let Some(pic) = obj.imp().picture.borrow().as_ref() {
+                                    pic.set_paintable(Some(&tex));
                                 }
                             }
                         }
@@ -208,13 +240,38 @@ impl MessageAnimation {
         if let Some(media) = imp.media_file.borrow_mut().take() {
             utils::release_media_file(media);
         }
+        ACTIVE_GIF.with(|slot| {
+            let is_me = slot
+                .borrow()
+                .upgrade()
+                .is_some_and(|active| active == *self);
+            if is_me {
+                slot.borrow().set(None);
+            }
+        });
         if let Some(pic) = imp.picture.borrow().as_ref() {
             pic.set_paintable(imp.thumbnail.borrow().as_ref());
+        }
+        if let Some(badge) = imp.badge.borrow().as_ref() {
+            badge.set_label("▶ GIF");
         }
     }
 
     fn play_file(&self, path: &str) {
+        // Ensure at most one GIF runs a GStreamer pipeline at any time.
+        ACTIVE_GIF.with(|slot| {
+            if let Some(prev) = slot.borrow().upgrade() {
+                if prev != *self {
+                    prev.stop_and_release_media();
+                }
+            }
+            slot.borrow().set(Some(self));
+        });
+
         self.stop_and_release_media();
+        ACTIVE_GIF.with(|slot| {
+            slot.borrow().set(Some(self));
+        });
         let imp = self.imp();
         let media = gtk::MediaFile::for_file(&gio::File::for_path(path));
         media.set_loop(true);
@@ -222,6 +279,9 @@ impl MessageAnimation {
         media.set_playing(true);
         if let Some(pic) = imp.picture.borrow().as_ref() {
             pic.set_paintable(Some(&media));
+        }
+        if let Some(badge) = imp.badge.borrow().as_ref() {
+            badge.set_label("GIF");
         }
         imp.media_file.replace(Some(media));
     }

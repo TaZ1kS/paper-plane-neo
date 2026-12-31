@@ -195,7 +195,14 @@ impl MessageVideo {
         if let Some(thumb) = thumbnail {
             let thumb_id = thumb.file.id;
             let message_id = self.imp().message.upgrade().map(|m| m.id());
-            if utils::is_valid_local_file(&thumb.file) {
+            let cached = if !thumb.file.local.path.is_empty() {
+                utils::get_cached_small_texture(&thumb.file.local.path)
+            } else {
+                None
+            };
+            if let Some(tex) = cached {
+                imp.picture.set_paintable(Some(&tex));
+            } else if utils::is_valid_local_file(&thumb.file) {
                 self.load_thumbnail(thumb.file.local.path, thumb_id, message_id, session, true);
             } else {
                 utils::spawn(clone!(
@@ -245,6 +252,7 @@ impl MessageVideo {
             #[weak]
             session,
             async move {
+                let path_key = path.clone();
                 let result = gtk::gio::spawn_blocking(move || utils::decode_image_from_path(&path))
                     .await
                     .unwrap();
@@ -255,7 +263,9 @@ impl MessageVideo {
                 }
                 match result {
                     Ok(texture) => {
-                        obj.imp().picture.set_paintable(Some(&texture));
+                        let tex: gdk::Texture = texture.upcast();
+                        utils::put_cached_small_texture(path_key, tex.clone());
+                        obj.imp().picture.set_paintable(Some(&tex));
                     }
                     Err(e) => {
                         log::warn!("Failed to decode video thumbnail: {e:?}");

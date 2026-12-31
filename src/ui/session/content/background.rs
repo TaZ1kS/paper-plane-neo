@@ -171,39 +171,38 @@ mod imp {
 
             let size_changed = self.last_size.replace((width, height)) != (width, height);
 
-            self.snapshot_gradient(snapshot, &bounds, size_changed);
+            if self.progress.get() == 0.0 {
+                let texture = match self.gradient_texture.take() {
+                    Some(texture) if !size_changed => Some(texture),
+                    _ => {
+                        let off = gtk::Snapshot::new();
+                        off.append_node(self.gradient_shader_node(&bounds));
+                        self.append_pattern(&off, &bounds);
+                        off.to_node().map(|node| {
+                            let renderer = widget.native().unwrap().renderer().unwrap();
+                            renderer.render_texture(&node, Some(&bounds))
+                        })
+                    }
+                };
+                if let Some(texture) = texture {
+                    snapshot.append_texture(&texture, &bounds);
+                    self.gradient_texture.replace(Some(texture));
+                }
+            } else {
+                snapshot.append_node(self.gradient_shader_node(&bounds));
+                self.append_pattern(snapshot, &bounds);
+            }
 
-            self.snapshot_pattern(snapshot, &bounds);
+            if let Some(child) = widget.child() {
+                widget.snapshot_child(&child, snapshot);
+            }
         }
     }
 
     impl BinImpl for Background {}
 
     impl Background {
-        fn snapshot_gradient(
-            &self,
-            snapshot: &gtk::Snapshot,
-            bounds: &graphene::Rect,
-            size_changed: bool,
-        ) {
-            if self.progress.get() == 0.0 {
-                let texture = match self.gradient_texture.take() {
-                    Some(texture) if !size_changed => texture,
-                    _ => {
-                        let renderer = self.obj().native().unwrap().renderer().unwrap();
-                        renderer.render_texture(self.gradient_shader_node(bounds), Some(bounds))
-                    }
-                };
-
-                snapshot.append_texture(&texture, bounds);
-                self.gradient_texture.replace(Some(texture));
-            } else {
-                snapshot.append_node(self.gradient_shader_node(bounds));
-            }
-        }
-
-        fn snapshot_pattern(&self, snapshot: &gtk::Snapshot, bounds: &graphene::Rect) {
-            let widget = self.obj();
+        fn append_pattern(&self, snapshot: &gtk::Snapshot, bounds: &graphene::Rect) {
             let pattern = self.pattern.get().unwrap();
 
             let pattern_bounds = graphene::Rect::new(
@@ -230,10 +229,6 @@ mod imp {
             snapshot.append_texture(pattern, &pattern_bounds);
             snapshot.pop();
             snapshot.pop();
-
-            if let Some(child) = widget.child() {
-                widget.snapshot_child(&child, snapshot);
-            }
         }
 
         fn gradient_shader_node(&self, bounds: &graphene::Rect) -> gsk::GLShaderNode {
@@ -360,7 +355,7 @@ impl Background {
     }
 
     pub(crate) fn animate(&self) {
-        if !gio::Settings::new(crate::config::APP_ID).boolean("animated-background") {
+        if !crate::utils::app_settings().boolean("animated-background") {
             return;
         }
         let animation = self.imp().animation.get().unwrap();
