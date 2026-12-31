@@ -167,6 +167,24 @@ mod imp {
                 _ => unimplemented!(),
             }
         }
+
+        fn constructed(&self) {
+            self.parent_constructed();
+
+            // Support mouse back button (button 8) to return from chat view in compact mode (#290).
+            let back_click = gtk::GestureClick::builder()
+                .button(8)
+                .propagation_phase(gtk::PropagationPhase::Capture)
+                .build();
+            let split_view = self.split_view.clone();
+            back_click.connect_pressed(move |gesture, _, _, _| {
+                if split_view.is_collapsed() && split_view.shows_content() {
+                    split_view.set_show_content(false);
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                }
+            });
+            self.split_view.add_controller(back_click);
+        }
     }
 
     impl WidgetImpl for Session {}

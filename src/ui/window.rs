@@ -176,7 +176,7 @@ impl Window {
 
                 if let Some(avatar) = chat.avatar() {
                     let avatar_file = &avatar.0;
-                    if avatar_file.local.is_downloading_completed {
+                    if utils::is_valid_local_file(avatar_file) {
                         if let Ok(texture) = gdk::Texture::from_filename(&avatar_file.local.path) {
                             notification.set_icon(&texture);
                         }
@@ -195,14 +195,15 @@ impl Window {
                             async move {
                                 match session.download_file(file_id).await {
                                     Ok(file) => {
-                                        let texture =
-                                            gdk::Texture::from_filename(file.local.path).unwrap();
-                                        notification.set_icon(&texture);
-
-                                        app.send_notification(
-                                            Some(&notification_id.to_string()),
-                                            &notification,
-                                        );
+                                        if let Ok(texture) =
+                                            gdk::Texture::from_filename(&file.local.path)
+                                        {
+                                            notification.set_icon(&texture);
+                                            app.send_notification(
+                                                Some(&notification_id.to_string()),
+                                                &notification,
+                                            );
+                                        }
                                     }
                                     Err(e) => {
                                         log::warn!("Failed to download an avatar: {e:?}");
@@ -211,6 +212,8 @@ impl Window {
                             }
                         ));
                     }
+                } else {
+                    app.send_notification(Some(&notification_id.to_string()), &notification);
                 }
             }
         }

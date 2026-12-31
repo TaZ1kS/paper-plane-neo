@@ -54,7 +54,12 @@ mod imp {
     impl WidgetImpl for Sticker {
         fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
             let size = self.longer_side_size.get();
-            let aspect_ratio = self.aspect_ratio.get();
+            let raw = self.aspect_ratio.get();
+            let aspect_ratio = if raw.is_finite() && raw > 0.0 {
+                raw
+            } else {
+                1.0
+            };
 
             let min_size = 1;
 
@@ -111,7 +116,7 @@ impl Sticker {
         // TODO: draw sticker outline with cairo
         self.set_child(None);
 
-        let aspect_ratio = sticker.width as f64 / sticker.height as f64;
+        let aspect_ratio = utils::safe_aspect_ratio(sticker.width, sticker.height);
         imp.aspect_ratio.set(aspect_ratio);
 
         let format = sticker.format;
@@ -122,11 +127,18 @@ impl Sticker {
             #[weak]
             session,
             async move {
-                if sticker.sticker.local.is_downloading_completed {
-                    obj.load_sticker(sticker.sticker.local.path, file_id, looped, format)
-                        .await;
+                if utils::is_valid_local_file(&sticker.sticker) {
+                    obj.load_sticker(
+                        sticker.sticker.local.path,
+                        file_id,
+                        looped,
+                        format,
+                        &session,
+                        true,
+                    )
+                    .await;
                 } else {
-                    obj.download_sticker(file_id, &session, looped, format)
+                    obj.download_sticker(file_id, &session, looped, format, false)
                         .await
                 }
             }
@@ -149,10 +161,11 @@ impl Sticker {
         session: &model::ClientStateSession,
         looped: bool,
         format: tdlib::enums::StickerFormat,
+        allow_retry: bool,
     ) {
         match session.download_file(file_id).await {
             Ok(file) => {
-                self.load_sticker(file.local.path, file_id, looped, format)
+                self.load_sticker(file.local.path, file_id, looped, format, session, allow_retry)
                     .await;
             }
             Err(e) => {
@@ -167,9 +180,26 @@ impl Sticker {
         file_id: i32,
         looped: bool,
         format: tdlib::enums::StickerFormat,
+        session: &model::ClientStateSession,
+        allow_retry: bool,
     ) {
         let widget: gtk::Widget = match format {
             tdlib::enums::StickerFormat::Tgs => {
+                if !std::path::Path::new(&path).is_file() {
+                    if allow_retry {
+                        utils::spawn(clone!(
+                            #[weak(rename_to = obj)]
+                            self,
+                            #[weak]
+                            session,
+                            async move {
+                                obj.download_sticker(file_id, &session, looped, format, false)
+                                    .await;
+                            }
+                        ));
+                    }
+                    return;
+                }
                 let animation = rlt::Animation::from_filename(&path);
                 animation.set_loop(looped);
                 animation.use_cache(looped);
@@ -183,17 +213,36 @@ impl Sticker {
 
                 match result {
                     Ok(texture) => {
+                        if self.imp().file_id.get() == file_id {
+                            self.imp().aspect_ratio.set(utils::safe_aspect_ratio(
+                                texture.width(),
+                                texture.height(),
+                            ));
+                            self.queue_resize();
+                        }
                         let picture = gtk::Picture::new();
                         picture.set_paintable(Some(&texture));
                         picture.upcast()
                     }
                     Err(e) => {
                         log::warn!("Error decoding a sticker: {e:?}");
+                        if allow_retry {
+                            utils::spawn(clone!(
+                                #[weak(rename_to = obj)]
+                                self,
+                                #[weak]
+                                session,
+                                async move {
+                                    obj.download_sticker(file_id, &session, looped, format, false)
+                                        .await;
+                                }
+                            ));
+                        }
                         return;
                     }
                 }
             }
-            _ => unimplemented!(),
+            _ => return,
         };
 
         // Skip if widget was recycled by ListView

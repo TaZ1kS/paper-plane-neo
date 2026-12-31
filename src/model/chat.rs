@@ -278,7 +278,9 @@ impl Chat {
                 messages.insert(message_id, message.clone());
 
                 drop(messages);
-                self.emit_by_name::<()>("deleted-message", &[&old_message]);
+                if let Some(old_message) = old_message {
+                    self.emit_by_name::<()>("deleted-message", &[&old_message]);
+                }
                 self.emit_by_name::<()>("new-message", &[&message]);
             }
             NewMessage(data) => {

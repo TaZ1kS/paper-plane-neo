@@ -227,23 +227,26 @@ impl ui::MessageBaseExt for MessageVideoNote {
                 }
             }
             if let Some(thumb) = data.video_note.thumbnail {
-                if thumb.file.local.is_downloading_completed && !thumb.file.local.path.is_empty() {
-                    if let Some(pic) = imp.picture.borrow().as_ref() {
-                        pic.set_filename(Some(&thumb.file.local.path));
-                    }
+                let session = message.chat_().session_();
+                let thumb_id = thumb.file.id;
+                let message_id = message.id();
+                if utils::is_valid_local_file(&thumb.file) {
+                    self.load_thumbnail(thumb.file.local.path, thumb_id, message_id, session, true);
                 } else {
-                    let session = message.chat_().session_();
-                    let thumb_id = thumb.file.id;
                     utils::spawn(clone!(
                         #[weak(rename_to = obj)]
                         self,
+                        #[weak]
+                        session,
                         async move {
                             if let Ok(file) = session.download_file(thumb_id).await {
-                                if obj.imp().media_file.borrow().is_none() {
-                                    if let Some(pic) = obj.imp().picture.borrow().as_ref() {
-                                        pic.set_filename(Some(&file.local.path));
-                                    }
-                                }
+                                obj.load_thumbnail(
+                                    file.local.path,
+                                    thumb_id,
+                                    message_id,
+                                    session,
+                                    false,
+                                );
                             }
                         }
                     ));
@@ -255,6 +258,57 @@ impl ui::MessageBaseExt for MessageVideoNote {
 }
 
 impl MessageVideoNote {
+    fn load_thumbnail(
+        &self,
+        path: String,
+        file_id: i32,
+        message_id: i64,
+        session: model::ClientStateSession,
+        allow_retry: bool,
+    ) {
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            session,
+            async move {
+                let result = gio::spawn_blocking(move || utils::decode_image_from_path(&path))
+                    .await
+                    .unwrap();
+                let still_valid = obj.imp().media_file.borrow().is_none()
+                    && obj
+                        .imp()
+                        .message
+                        .upgrade()
+                        .is_some_and(|m| m.id() == message_id);
+                if !still_valid {
+                    return;
+                }
+                match result {
+                    Ok(texture) => {
+                        if let Some(pic) = obj.imp().picture.borrow().as_ref() {
+                            pic.set_paintable(Some(&texture));
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("Failed to decode video note thumbnail: {e:?}");
+                        if allow_retry {
+                            if let Ok(file) = session.download_file(file_id).await {
+                                obj.load_thumbnail(
+                                    file.local.path,
+                                    file_id,
+                                    message_id,
+                                    session,
+                                    false,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        ));
+    }
+
     fn on_clicked(&self) {
         haptics::trigger("button-pressed");
         let imp = self.imp();
@@ -267,7 +321,7 @@ impl MessageVideoNote {
         };
         if let tdlib::enums::MessageContent::MessageVideoNote(data) = message.content().0 {
             let file = data.video_note.video;
-            if file.local.is_downloading_completed && !file.local.path.is_empty() {
+            if utils::is_valid_local_file(&file) {
                 self.play_file(&file.local.path);
             } else {
                 let session = message.chat_().session_();
@@ -277,7 +331,7 @@ impl MessageVideoNote {
                     self,
                     async move {
                         if let Ok(f) = session.download_file(file_id).await {
-                            if f.local.is_downloading_completed && !f.local.path.is_empty() {
+                            if utils::is_valid_local_file(&f) {
                                 obj.play_file(&f.local.path);
                             }
                         }

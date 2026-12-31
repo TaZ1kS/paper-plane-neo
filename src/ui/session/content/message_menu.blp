@@ -53,6 +53,12 @@ menu model {
     }
 
     item {
+      label: _("_Select Text");
+      action: "message-row.select-text";
+      hidden-when: "action-disabled";
+    }
+
+    item {
       label: _("_Forward");
       action: "message-row.forward";
       hidden-when: "action-disabled";

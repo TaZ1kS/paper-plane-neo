@@ -182,22 +182,23 @@ impl Avatar {
     fn load_image(&self, avatar: Option<model::Avatar>, session: model::ClientStateSession) {
         if let Some(avatar) = avatar {
             let file = avatar.0;
-            if file.local.is_downloading_completed {
-                let texture = gdk::Texture::from_filename(&file.local.path).unwrap();
-                self.imp().avatar.set_custom_image(Some(&texture));
-            } else {
-                let file_id = file.id;
-
-                utils::spawn(clone!(
-                    #[weak(rename_to = obj)]
-                    self,
-                    #[weak]
-                    session,
-                    async move {
-                        obj.download_avatar(file_id, &session).await;
-                    }
-                ));
+            if utils::is_valid_local_file(&file) {
+                if let Ok(texture) = gdk::Texture::from_filename(&file.local.path) {
+                    self.imp().avatar.set_custom_image(Some(&texture));
+                    return;
+                }
             }
+            let file_id = file.id;
+
+            utils::spawn(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                #[weak]
+                session,
+                async move {
+                    obj.download_avatar(file_id, &session).await;
+                }
+            ));
         } else {
             self.imp().avatar.set_custom_image(gdk::Paintable::NONE);
         }
@@ -249,8 +250,11 @@ impl Avatar {
     async fn download_avatar(&self, file_id: i32, session: &model::ClientStateSession) {
         match session.download_file(file_id).await {
             Ok(file) => {
-                let texture = gdk::Texture::from_filename(file.local.path).unwrap();
-                self.imp().avatar.set_custom_image(Some(&texture));
+                if let Ok(texture) = gdk::Texture::from_filename(&file.local.path) {
+                    self.imp().avatar.set_custom_image(Some(&texture));
+                } else {
+                    log::warn!("Failed to decode avatar from {}", file.local.path);
+                }
             }
             Err(e) => {
                 log::warn!("Failed to download an avatar: {e:?}");

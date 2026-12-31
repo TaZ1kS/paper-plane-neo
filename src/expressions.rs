@@ -4,6 +4,7 @@ use gtk::glib;
 use gtk::glib::closure;
 use gtk::prelude::GObjectPropertyExpressionExt;
 
+use crate::i18n::gettext_f;
 use crate::model;
 
 /// Creates an expression that produces the display name of a chat. This will either produce the
@@ -91,9 +92,8 @@ fn restriction_label_expression<T: StaticType, V: ToValue>(value: &V) -> gtk::Ex
                             let date =
                             glib::DateTime::from_unix_utc(status.restricted_until_date.into()).unwrap();
 
-                            gettext!(
-                                "The admins of this group have restricted you from writing here until {}",
-                                date.format(&if glib::DateTime::now_local()
+                            let date_str = date
+                                .format(&if glib::DateTime::now_local()
                                     .unwrap()
                                     .difference(&date)
                                     .as_days()
@@ -107,7 +107,11 @@ fn restriction_label_expression<T: StaticType, V: ToValue>(value: &V) -> gtk::Ex
                                     gettext("%B %e, %Y %l:%M %p")
                                 })
                                 .unwrap()
-                                .to_string()
+                                .to_string();
+
+                            gettext_f(
+                                "The admins of this group have restricted you from writing here until {date}",
+                                &[("date", &date_str)],
                             )
                         }
                     }

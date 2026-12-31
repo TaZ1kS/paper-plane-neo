@@ -6,6 +6,7 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use glib::clone;
+use glib::subclass::Signal;
 use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
@@ -81,6 +82,11 @@ mod imp {
     }
 
     impl ObjectImpl for SendMediaWindow {
+        fn signals() -> &'static [Signal] {
+            static SIGNALS: std::sync::OnceLock<Vec<Signal>> = std::sync::OnceLock::new();
+            SIGNALS.get_or_init(|| vec![Signal::builder("sent").build()])
+        }
+
         fn constructed(&self) {
             self.parent_constructed();
 
@@ -180,6 +186,14 @@ impl SendMediaWindow {
         obj.refresh_preview();
 
         obj
+    }
+
+    pub(crate) fn connect_sent<F: Fn(&Self) + 'static>(&self, f: F) -> glib::SignalHandlerId {
+        self.connect_local("sent", false, move |values| {
+            let obj = values[0].get::<Self>().unwrap();
+            f(&obj);
+            None
+        })
     }
 
     fn refresh_preview(&self) {
@@ -417,6 +431,7 @@ impl SendMediaWindow {
             }
         }
 
+        self.emit_by_name::<()>("sent", &[]);
         self.close();
     }
 }

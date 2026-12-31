@@ -1,6 +1,7 @@
 use std::cell::OnceCell;
 use std::cell::RefCell;
 
+use glib::clone;
 use glib::Properties;
 use gtk::glib;
 use gtk::prelude::*;
@@ -33,6 +34,7 @@ mod imp {
         pub(super) avatar: RefCell<Option<model::Avatar>>,
         #[property(get)]
         pub(super) status: RefCell<model::BoxedUserStatus>,
+        pub(super) status_expiry_source: RefCell<Option<glib::SourceId>>,
     }
 
     #[glib::object_subclass]
@@ -52,6 +54,12 @@ mod imp {
 
         fn property(&self, id: usize, pspec: &glib::ParamSpec) -> glib::Value {
             self.derived_property(id, pspec)
+        }
+
+        fn dispose(&self) {
+            if let Some(src) = self.status_expiry_source.borrow_mut().take() {
+                src.remove();
+            }
         }
     }
 }
@@ -81,7 +89,9 @@ impl User {
         imp.phone_number.replace(td_user.phone_number);
         imp.avatar
             .replace(td_user.profile_photo.map(model::Avatar::from));
-        imp.status.replace(model::BoxedUserStatus(td_user.status));
+        let normalized_status = obj.normalize_and_schedule_status(td_user.status);
+        imp.status
+            .replace(model::BoxedUserStatus(normalized_status));
 
         obj
     }
@@ -138,11 +148,60 @@ impl User {
         self.notify_avatar();
     }
 
+    fn normalize_and_schedule_status(
+        &self,
+        status: tdlib::enums::UserStatus,
+    ) -> tdlib::enums::UserStatus {
+        if let Some(src) = self.imp().status_expiry_source.borrow_mut().take() {
+            src.remove();
+        }
+
+        if let tdlib::enums::UserStatus::Online(ref data) = status {
+            let now = glib::DateTime::now_utc()
+                .map(|dt| dt.to_unix())
+                .unwrap_or_default();
+            let expires = data.expires;
+            if (expires as i64) <= now {
+                return tdlib::enums::UserStatus::Offline(tdlib::types::UserStatusOffline {
+                    was_online: expires,
+                });
+            }
+
+            let delay = ((expires as i64) - now).max(1) as u32;
+            let src = glib::timeout_add_seconds_local_once(
+                delay,
+                clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move || {
+                        obj.imp().status_expiry_source.borrow_mut().take();
+                        if matches!(
+                            obj.status().0,
+                            tdlib::enums::UserStatus::Online(ref d) if d.expires == expires
+                        ) {
+                            obj.set_status(model::BoxedUserStatus(
+                                tdlib::enums::UserStatus::Offline(
+                                    tdlib::types::UserStatusOffline {
+                                        was_online: expires,
+                                    },
+                                ),
+                            ));
+                        }
+                    }
+                ),
+            );
+            self.imp().status_expiry_source.replace(Some(src));
+        }
+
+        status
+    }
+
     fn set_status(&self, status: model::BoxedUserStatus) {
-        if self.status() == status {
+        let normalized = model::BoxedUserStatus(self.normalize_and_schedule_status(status.0));
+        if self.status() == normalized {
             return;
         }
-        self.imp().status.replace(status);
+        self.imp().status.replace(normalized);
         self.notify_status();
     }
 

@@ -71,6 +71,12 @@ mod imp {
                 _ => unimplemented!(),
             }
         }
+
+        fn dispose(&self) {
+            if let (Some(msg), Some(handler_id)) = (self.message.upgrade(), self.handler_id.take()) {
+                msg.disconnect(handler_id);
+            }
+        }
     }
 
     impl WidgetImpl for MessageVideo {}
@@ -131,7 +137,7 @@ impl MessageVideo {
                 (
                     data.caption,
                     data.animation.animation,
-                    data.animation.width as f64 / data.animation.height as f64,
+                    utils::safe_aspect_ratio(data.animation.width, data.animation.height),
                     data.animation.minithumbnail,
                 )
             } else if let tdlib::enums::MessageContent::MessageVideo(data) = content {
@@ -140,11 +146,11 @@ impl MessageVideo {
                 (
                     data.caption,
                     data.video.video,
-                    data.video.width as f64 / data.video.height as f64,
+                    utils::safe_aspect_ratio(data.video.width, data.video.height),
                     data.video.minithumbnail,
                 )
             } else {
-                unreachable!();
+                return;
             };
 
         let caption = utils::parse_formatted_text(caption);
@@ -152,8 +158,9 @@ impl MessageVideo {
 
         imp.picture.set_aspect_ratio(aspect_ratio);
 
-        if file.local.is_downloading_completed {
-            self.load_video(&file.local.path);
+        let file_id = file.id;
+        if utils::is_valid_local_file(&file) {
+            self.load_video(&file.local.path, file_id, session, true);
         } else {
             imp.picture.set_paintable(
                 minithumbnail
@@ -166,23 +173,27 @@ impl MessageVideo {
                     .as_ref(),
             );
 
-            let file_id = file.id;
             utils::spawn(clone!(
                 #[weak(rename_to = obj)]
                 self,
                 #[weak]
                 session,
                 async move {
-                    obj.download_video(file_id, &session).await;
+                    obj.download_video(file_id, &session, false).await;
                 }
             ));
         }
     }
 
-    async fn download_video(&self, file_id: i32, session: &model::ClientStateSession) {
+    async fn download_video(
+        &self,
+        file_id: i32,
+        session: &model::ClientStateSession,
+        allow_retry: bool,
+    ) {
         match session.download_file(file_id).await {
             Ok(file) => {
-                self.load_video(&file.local.path);
+                self.load_video(&file.local.path, file_id, session, allow_retry);
             }
             Err(e) => {
                 log::warn!("Failed to download a video: {e:?}");
@@ -190,12 +201,53 @@ impl MessageVideo {
         }
     }
 
-    fn load_video(&self, path: &str) {
+    fn load_video(
+        &self,
+        path: &str,
+        file_id: i32,
+        session: &model::ClientStateSession,
+        allow_retry: bool,
+    ) {
         let imp = self.imp();
 
         let media = gtk::MediaFile::for_filename(path);
         media.set_muted(true);
         media.set_loop(true);
+
+        media.connect_prepared_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |media| {
+                let ratio = media.intrinsic_aspect_ratio();
+                if ratio.is_finite() && ratio > 0.0 {
+                    obj.imp().picture.set_aspect_ratio(ratio);
+                }
+            }
+        ));
+
+        if allow_retry {
+            let retried = std::cell::Cell::new(false);
+            media.connect_error_notify(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                #[weak]
+                session,
+                move |media| {
+                    if media.error().is_some() && !retried.replace(true) {
+                        utils::spawn(clone!(
+                            #[weak]
+                            obj,
+                            #[weak]
+                            session,
+                            async move {
+                                obj.download_video(file_id, &session, false).await;
+                            }
+                        ));
+                    }
+                }
+            ));
+        }
+
         media.play();
 
         if !imp.is_animation.get() {

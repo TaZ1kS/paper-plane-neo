@@ -76,8 +76,19 @@ mod imp {
             self.parent_constructed();
 
             self.obj().connect_scale_factor_notify(|obj| {
-                obj.update_photo(&obj.imp().message.upgrade().unwrap());
+                if let Some(msg) = obj.imp().message.upgrade() {
+                    obj.update_photo(&msg);
+                }
             });
+        }
+
+        fn dispose(&self) {
+            if let Some(binding) = self.binding.take() {
+                binding.unwatch();
+            }
+            if let (Some(msg), Some(handler_id)) = (self.message.upgrade(), self.handler_id.take()) {
+                msg.disconnect(handler_id);
+            }
         }
     }
 
@@ -121,7 +132,7 @@ impl ui::MessageBaseExt for MessagePhoto {
                     if let tdlib::enums::MessageContent::MessagePhoto(data) = content.0 {
                         utils::parse_formatted_text(data.caption)
                     } else {
-                        unreachable!();
+                        String::new()
                     }
                 }
             ))
@@ -155,21 +166,27 @@ impl MessagePhoto {
             // See https://core.telegram.org/api/files#image-thumbnail-types for more
             // information about photo sizes.
             let photo_size = if self.scale_factor() > 2 {
-                data.photo.sizes.pop().unwrap()
+                data.photo.sizes.pop()
             } else {
                 let type_ = if self.scale_factor() > 1 { "y" } else { "x" };
 
                 match data.photo.sizes.iter().position(|s| s.r#type == type_) {
-                    Some(pos) => data.photo.sizes.swap_remove(pos),
-                    None => data.photo.sizes.pop().unwrap(),
+                    Some(pos) => Some(data.photo.sizes.swap_remove(pos)),
+                    None => data.photo.sizes.pop(),
                 }
+            };
+            let Some(photo_size) = photo_size else {
+                return;
             };
 
             imp.picture
-                .set_aspect_ratio(photo_size.width as f64 / photo_size.height as f64);
+                .set_aspect_ratio(utils::safe_aspect_ratio(photo_size.width, photo_size.height));
 
-            if photo_size.photo.local.is_downloading_completed {
-                self.load_photo(photo_size.photo.local.path);
+            let file_id = photo_size.photo.id;
+            let session = message.chat_().session_();
+
+            if utils::is_valid_local_file(&photo_size.photo) {
+                self.load_photo(photo_size.photo.local.path, file_id, session, true);
             } else {
                 imp.picture.set_paintable(
                     data.photo
@@ -183,25 +200,28 @@ impl MessagePhoto {
                         .as_ref(),
                 );
 
-                let file_id = photo_size.photo.id;
-                let session = message.chat_().session_();
                 utils::spawn(clone!(
                     #[weak(rename_to = obj)]
                     self,
                     #[weak]
                     session,
                     async move {
-                        obj.download_photo(file_id, &session).await;
+                        obj.download_photo(file_id, &session, false).await;
                     }
                 ));
             }
         }
     }
 
-    async fn download_photo(&self, file_id: i32, session: &model::ClientStateSession) {
+    async fn download_photo(
+        &self,
+        file_id: i32,
+        session: &model::ClientStateSession,
+        allow_retry: bool,
+    ) {
         match session.download_file(file_id).await {
             Ok(file) => {
-                self.load_photo(file.local.path);
+                self.load_photo(file.local.path, file_id, session.clone(), allow_retry);
             }
             Err(e) => {
                 log::warn!("Failed to download a photo: {e:?}");
@@ -209,11 +229,19 @@ impl MessagePhoto {
         }
     }
 
-    fn load_photo(&self, path: String) {
+    fn load_photo(
+        &self,
+        path: String,
+        file_id: i32,
+        session: model::ClientStateSession,
+        allow_retry: bool,
+    ) {
         if let Some(message_id) = self.message_id() {
             utils::spawn(clone!(
                 #[weak(rename_to = obj)]
                 self,
+                #[weak]
+                session,
                 async move {
                     let result = gio::spawn_blocking(move || utils::decode_image_from_path(&path))
                         .await
@@ -227,10 +255,17 @@ impl MessagePhoto {
                     if obj.message_id().filter(|id| *id == message_id).is_some() {
                         match result {
                             Ok(texture) => {
+                                obj.imp().picture.set_aspect_ratio(utils::safe_aspect_ratio(
+                                    texture.width(),
+                                    texture.height(),
+                                ));
                                 obj.imp().picture.set_paintable(Some(&texture));
                             }
                             Err(e) => {
                                 log::warn!("Error decoding a photo: {e:?}");
+                                if allow_retry {
+                                    obj.download_photo(file_id, &session, false).await;
+                                }
                             }
                         }
                     }

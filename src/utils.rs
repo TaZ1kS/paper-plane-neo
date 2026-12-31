@@ -3,7 +3,6 @@ use std::ops::Deref;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use gettextrs::gettext;
 use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
@@ -13,6 +12,7 @@ use regex::Regex;
 use thiserror::Error;
 
 use crate::config;
+use crate::i18n::gettext_f;
 use crate::APPLICATION_OPTS;
 use crate::TEMP_DIR;
 
@@ -147,6 +147,20 @@ pub(crate) fn parse_formatted_text(formatted_text: tdlib::types::FormattedText) 
     output
 }
 
+pub(crate) fn is_valid_local_file(file: &tdlib::types::File) -> bool {
+    file.local.is_downloading_completed
+        && !file.local.path.is_empty()
+        && std::path::Path::new(&file.local.path).is_file()
+}
+
+pub(crate) fn safe_aspect_ratio(width: i32, height: i32) -> f64 {
+    if width > 0 && height > 0 {
+        (width as f64 / height as f64).clamp(0.2, 5.0)
+    } else {
+        1.0
+    }
+}
+
 pub(crate) fn human_friendly_duration(mut seconds: i32) -> String {
     let hours = seconds / (60 * 60);
     if hours > 0 {
@@ -154,21 +168,40 @@ pub(crate) fn human_friendly_duration(mut seconds: i32) -> String {
         let minutes = seconds / 60;
         if minutes > 0 {
             seconds %= 60;
-            gettext!("{} h {} min {} s", hours, minutes, seconds)
+            gettext_f(
+                "{hours} h {minutes} min {seconds} s",
+                &[
+                    ("hours", &hours.to_string()),
+                    ("minutes", &minutes.to_string()),
+                    ("seconds", &seconds.to_string()),
+                ],
+            )
         } else {
-            gettext!("{} h {} s", hours, seconds)
+            gettext_f(
+                "{hours} h {seconds} s",
+                &[
+                    ("hours", &hours.to_string()),
+                    ("seconds", &seconds.to_string()),
+                ],
+            )
         }
     } else {
         let minutes = seconds / 60;
         if minutes > 0 {
             seconds %= 60;
             if seconds > 0 {
-                gettext!("{} min {} s", minutes, seconds)
+                gettext_f(
+                    "{minutes} min {seconds} s",
+                    &[
+                        ("minutes", &minutes.to_string()),
+                        ("seconds", &seconds.to_string()),
+                    ],
+                )
             } else {
-                gettext!("{} min", minutes)
+                gettext_f("{minutes} min", &[("minutes", &minutes.to_string())])
             }
         } else {
-            gettext!("{} s", seconds)
+            gettext_f("{seconds} s", &[("seconds", &seconds.to_string())])
         }
     }
 }

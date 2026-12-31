@@ -124,9 +124,13 @@ impl ChatHistoryModel {
             .map(|m| m.id())
             .unwrap_or_default();
 
+        let Some(chat) = imp.chat.upgrade() else {
+            return Ok(false);
+        };
+
         imp.is_loading.set(true);
 
-        let result = self.chat().get_chat_history(oldest_message_id, limit).await;
+        let result = chat.get_chat_history(oldest_message_id, limit).await;
 
         imp.is_loading.set(false);
 

@@ -88,6 +88,16 @@ mod imp {
                 _ => unimplemented!(),
             }
         }
+
+        fn dispose(&self) {
+            let mut bindings = self.bindings.borrow_mut();
+            while let Some(binding) = bindings.pop() {
+                binding.unwatch();
+            }
+            if let (Some(msg), Some(handler_id)) = (self.message.upgrade(), self.handler_id.take()) {
+                msg.disconnect(handler_id);
+            }
+        }
     }
 
     impl WidgetImpl for MessageDocument {}
@@ -105,8 +115,13 @@ impl ui::MessageBaseExt for MessageDocument {
     fn set_message(&self, message: &Self::Message) {
         let imp = self.imp();
 
-        if imp.message.upgrade().as_ref() == Some(message) {
+        let old_message = imp.message.upgrade();
+        if old_message.as_ref() == Some(message) {
             return;
+        }
+
+        if let (Some(old_msg), Some(old_handler)) = (old_message, imp.handler_id.take()) {
+            old_msg.disconnect(old_handler);
         }
 
         let mut bindings = imp.bindings.borrow_mut();
@@ -114,7 +129,9 @@ impl ui::MessageBaseExt for MessageDocument {
         while let Some(binding) = bindings.pop() {
             binding.unwatch();
         }
+        drop(bindings);
 
+        imp.message.set(Some(message));
         imp.message_bubble.update_from_message(message, false);
 
         let handler_id = message.connect_content_notify(clone!(
@@ -127,7 +144,6 @@ impl ui::MessageBaseExt for MessageDocument {
         imp.handler_id.replace(Some(handler_id));
         self.update_document(message);
 
-        imp.message.set(Some(message));
         self.notify("message");
     }
 }
@@ -221,7 +237,7 @@ impl MessageDocument {
             }
             FileStatus::Downloaded => {
                 // Open file via FileLauncher and expose "Save As..." button.
-                if imp.file_thumbnail_picture.file().is_some() {
+                if imp.file_thumbnail_picture.paintable().is_some() {
                     imp.status_indicator.set_visible(false);
                 }
                 let gio_file = gio::File::for_path(&file.local.path);
@@ -299,6 +315,59 @@ impl MessageDocument {
         }
     }
 
+    fn load_thumbnail(
+        &self,
+        path: String,
+        file_id: i32,
+        message_id: i64,
+        session: model::ClientStateSession,
+        allow_retry: bool,
+    ) {
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            session,
+            async move {
+                // Decode via `image` crate so WebP/PNG/JPEG thumbnails all render (#516).
+                let result = gio::spawn_blocking(move || utils::decode_image_from_path(&path))
+                    .await
+                    .unwrap();
+
+                let same_msg = obj
+                    .imp()
+                    .message
+                    .upgrade()
+                    .is_some_and(|m| m.id() == message_id);
+                if !same_msg {
+                    return;
+                }
+
+                match result {
+                    Ok(texture) => {
+                        obj.imp()
+                            .file_thumbnail_picture
+                            .set_paintable(Some(&texture));
+                    }
+                    Err(e) => {
+                        log::warn!("Failed to decode document thumbnail: {e:?}");
+                        if allow_retry {
+                            if let Ok(file) = session.download_file(file_id).await {
+                                obj.load_thumbnail(
+                                    file.local.path,
+                                    file_id,
+                                    message_id,
+                                    session,
+                                    false,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        ));
+    }
+
     fn try_load_thumbnail(&self, message: &model::Message) {
         if let tdlib::enums::MessageContent::MessageDocument(data) = message.content().0 {
             let imp = self.imp();
@@ -306,28 +375,41 @@ impl MessageDocument {
                 imp.status_indicator.set_masked(false);
                 imp.file_thumbnail_picture.set_visible(true);
                 imp.file_box.add_css_class("with-thumbnail");
-                if thumbnail.file.local.is_downloading_completed {
-                    imp.file_thumbnail_picture
-                        .set_filename(Some(&thumbnail.file.local.path));
+                let session = message.chat_().session_();
+                let thumb_id = thumbnail.file.id;
+                let message_id = message.id();
+
+                if utils::is_valid_local_file(&thumbnail.file) {
+                    self.load_thumbnail(
+                        thumbnail.file.local.path,
+                        thumb_id,
+                        message_id,
+                        session,
+                        true,
+                    );
                 } else {
                     if let Some(minithumbnail) = data.document.minithumbnail {
-                        let minithumbnail = gdk::Texture::from_bytes(&glib::Bytes::from_owned(
+                        if let Ok(tex) = gdk::Texture::from_bytes(&glib::Bytes::from_owned(
                             glib::base64_decode(&minithumbnail.data),
-                        ))
-                        .unwrap();
-                        imp.file_thumbnail_picture
-                            .set_paintable(Some(&minithumbnail));
+                        )) {
+                            imp.file_thumbnail_picture.set_paintable(Some(&tex));
+                        }
                     }
 
-                    let session = message.chat_().session_();
                     utils::spawn(clone!(
                         #[weak(rename_to = obj)]
                         self,
+                        #[weak]
+                        session,
                         async move {
-                            if let Ok(file) = session.download_file(thumbnail.file.id).await {
-                                obj.imp()
-                                    .file_thumbnail_picture
-                                    .set_filename(Some(&file.local.path));
+                            if let Ok(file) = session.download_file(thumb_id).await {
+                                obj.load_thumbnail(
+                                    file.local.path,
+                                    thumb_id,
+                                    message_id,
+                                    session,
+                                    false,
+                                );
                             }
                         }
                     ));

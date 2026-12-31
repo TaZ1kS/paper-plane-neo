@@ -95,13 +95,19 @@ mod imp {
     impl WidgetImpl for MediaPicture {
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
             let minimum = self.picture.measure(orientation, for_size).0;
+            let raw = self.aspect_ratio.get();
+            let ratio = if raw.is_finite() && raw > 0.0 {
+                raw
+            } else {
+                1.0
+            };
 
             if let gtk::Orientation::Horizontal = orientation {
                 let natural = if for_size < 0 {
-                    (MAX_HEIGHT as f64 * self.aspect_ratio.get()) as i32
+                    (MAX_HEIGHT as f64 * ratio) as i32
                 } else {
                     let adjusted_for_size = for_size.min(MAX_HEIGHT);
-                    (adjusted_for_size as f64 * self.aspect_ratio.get()) as i32
+                    (adjusted_for_size as f64 * ratio) as i32
                 }
                 .max(minimum);
 
@@ -110,7 +116,7 @@ mod imp {
                 let natural = if for_size < 0 {
                     MAX_HEIGHT
                 } else {
-                    let natural = (for_size as f64 / self.aspect_ratio.get()) as i32;
+                    let natural = (for_size as f64 / ratio) as i32;
                     natural.clamp(minimum, MAX_HEIGHT)
                 };
 
@@ -147,7 +153,12 @@ impl MediaPicture {
     }
 
     pub(crate) fn set_aspect_ratio(&self, aspect_ratio: f64) {
-        if self.aspect_ratio() == aspect_ratio {
+        let aspect_ratio = if aspect_ratio.is_finite() && aspect_ratio > 0.0 {
+            aspect_ratio.clamp(0.2, 5.0)
+        } else {
+            1.0
+        };
+        if (self.aspect_ratio() - aspect_ratio).abs() < 0.001 {
             return;
         }
 

@@ -153,9 +153,7 @@ impl ui::MessageBaseExt for MessageAnimation {
                 }
             }
             let autoplay = gio::Settings::new(crate::config::APP_ID).boolean("autoplay-gifs");
-            if data.animation.animation.local.is_downloading_completed
-                && !data.animation.animation.local.path.is_empty()
-            {
+            if utils::is_valid_local_file(&data.animation.animation) {
                 if autoplay {
                     self.play_file(&data.animation.animation.local.path);
                 } else {
@@ -178,7 +176,7 @@ impl ui::MessageBaseExt for MessageAnimation {
                     self,
                     async move {
                         if let Ok(file) = session.download_file(file_id).await {
-                            if file.local.is_downloading_completed && !file.local.path.is_empty() {
+                            if utils::is_valid_local_file(&file) {
                                 obj.play_file(&file.local.path);
                             }
                         }
@@ -219,7 +217,7 @@ impl MessageAnimation {
                 self,
                 async move {
                     if let Ok(file) = session.download_file(file_id).await {
-                        if file.local.is_downloading_completed && !file.local.path.is_empty() {
+                        if utils::is_valid_local_file(&file) {
                             obj.play_file(&file.local.path);
                         }
                     }

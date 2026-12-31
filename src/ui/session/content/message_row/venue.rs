@@ -74,6 +74,14 @@ mod imp {
                 _ => unimplemented!(),
             }
         }
+
+        fn dispose(&self) {
+            if let (Some(old_message), Some(handler_id)) =
+                (self.message.upgrade(), self.handler_id.take())
+            {
+                old_message.disconnect(handler_id);
+            }
+        }
     }
 
     impl WidgetImpl for MessageVenue {}
@@ -172,7 +180,7 @@ impl MessageVenue {
                 imp.title_label.set_text(&venue.title);
                 imp.message_bubble.set_label(venue.address);
             }
-            _ => unreachable!(),
+            _ => {}
         }
     }
 
@@ -186,7 +194,7 @@ impl MessageVenue {
                         .map()
                         .set_marker_position(location.latitude, location.longitude);
                 }
-                _ => unreachable!(),
+                _ => {}
             }
         }
     }

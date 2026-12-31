@@ -47,6 +47,7 @@ mod imp {
     pub(crate) struct ChatActionBar {
         pub(super) chat: glib::WeakRef<model::Chat>,
         pub(super) chat_action_in_cooldown: Cell<bool>,
+        pub(super) is_switching_chat: Cell<bool>,
         pub(super) state: Cell<ChatActionBarState>,
         pub(super) emoji_chooser: RefCell<Option<gtk::EmojiChooser>>,
         pub(super) chat_signal_group: OnceCell<glib::SignalGroup>,
@@ -215,6 +216,9 @@ mod imp {
                     obj.action_set_enabled("chat-action-bar.send-message", should_enable);
 
                     // Send typing action
+                    if !should_enable || obj.imp().is_switching_chat.get() {
+                        return;
+                    }
                     utils::spawn(clone!(
                         #[weak]
                         obj,
@@ -255,6 +259,27 @@ mod imp {
             ));
 
             obj.create_signal_groups();
+
+            // Close reply/edit bar when Escape is pressed inside the action bar (#538).
+            let key_controller = gtk::EventControllerKey::new();
+            key_controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+            key_controller.connect_key_pressed(clone!(
+                #[weak]
+                obj,
+                #[upgrade_or]
+                glib::Propagation::Proceed,
+                move |_, key, _, _| {
+                    if key == gtk::gdk::Key::Escape
+                        && obj.imp().state.get() != ChatActionBarState::Composing
+                    {
+                        obj.cancel_action();
+                        glib::Propagation::Stop
+                    } else {
+                        glib::Propagation::Proceed
+                    }
+                }
+            ));
+            obj.add_controller(key_controller);
         }
 
         fn dispose(&self) {
@@ -561,8 +586,22 @@ impl ChatActionBar {
             }
             if !paths.is_empty() {
                 let chat = self.chat().unwrap();
-                ui::SendMediaWindow::new(&parent, &chat, paths, self.imp().state.get().replying())
-                    .present();
+                let win = ui::SendMediaWindow::new(
+                    &parent,
+                    &chat,
+                    paths,
+                    self.imp().state.get().replying(),
+                );
+                win.connect_sent(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |_| {
+                        if matches!(obj.imp().state.get(), ChatActionBarState::Replying(_)) {
+                            obj.set_state(ChatActionBarState::Composing);
+                        }
+                    }
+                ));
+                win.present();
             }
         }
     }
@@ -781,8 +820,8 @@ impl ChatActionBar {
         {
             let extension = match mime.as_str() {
                 "image/png" => "png",
-                "image/jpg" => "jpg",
-                _ => unreachable!(),
+                "image/jpeg" | "image/jpg" => "jpg",
+                _ => "png",
             };
 
             let temp_dir = utils::temp_dir()
@@ -793,8 +832,22 @@ impl ChatActionBar {
 
             let parent = self.root().and_downcast().unwrap();
             let path = path.to_str().unwrap().to_string();
-            ui::SendMediaWindow::new(&parent, &chat, vec![path], self.imp().state.get().replying())
-                .present();
+            let win = ui::SendMediaWindow::new(
+                &parent,
+                &chat,
+                vec![path],
+                self.imp().state.get().replying(),
+            );
+            win.connect_sent(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_| {
+                    if matches!(obj.imp().state.get(), ChatActionBarState::Replying(_)) {
+                        obj.set_state(ChatActionBarState::Composing);
+                    }
+                }
+            ));
+            win.present();
         }
 
         Ok(())
@@ -809,19 +862,93 @@ impl ChatActionBar {
             return;
         }
 
-        utils::spawn(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            async move {
-                obj.save_message_as_draft().await;
-            }
-        ));
-
         let imp = self.imp();
+
+        // Snapshot previous chat's state and text before mutating anything (#611).
+        let old_chat = self.chat();
+        let old_state = imp.state.get();
+        let old_text = imp.message_entry.formatted_text();
+        if let Some(prev_chat) = old_chat {
+            if !matches!(old_state, ChatActionBarState::Editing(_)) {
+                let old_reply_id = old_state.replying();
+                let has_text = old_text.as_ref().is_some_and(|t| !t.0.text.is_empty());
+                let has_content = has_text || old_reply_id != 0;
+                if has_content || prev_chat.draft_message().is_some() {
+                    utils::spawn(async move {
+                        let client_id = prev_chat.session_().client_().id();
+                        let reply_to = if old_reply_id != 0 {
+                            Some(tdlib::enums::InputMessageReplyTo::Message(
+                                tdlib::types::InputMessageReplyToMessage {
+                                    message_id: old_reply_id,
+                                    quote: None,
+                                    checklist_task_id: 0,
+                                },
+                            ))
+                        } else {
+                            None
+                        };
+                        let draft_message = if has_content {
+                            let formatted = if let Some(boxed) = old_text {
+                                if !boxed.0.text.is_empty() {
+                                    tdlib::functions::parse_markdown(boxed.0.clone(), client_id)
+                                        .await
+                                        .map(|f| {
+                                            let tdlib::enums::FormattedText::FormattedText(t) = f;
+                                            t
+                                        })
+                                        .unwrap_or(boxed.0)
+                                } else {
+                                    boxed.0
+                                }
+                            } else {
+                                tdlib::types::FormattedText {
+                                    text: String::new(),
+                                    entities: vec![],
+                                }
+                            };
+                            Some(tdlib::types::DraftMessage {
+                                reply_to,
+                                date: glib::DateTime::now_local()
+                                    .map(|dt| dt.to_unix() as i32)
+                                    .unwrap_or_default(),
+                                input_message_text:
+                                    tdlib::enums::InputMessageContent::InputMessageText(
+                                        tdlib::types::InputMessageText {
+                                            text: formatted,
+                                            link_preview_options: None,
+                                            clear_draft: true,
+                                        },
+                                    ),
+                                effect_id: 0,
+                                suggested_post_info: None,
+                            })
+                        } else {
+                            None
+                        };
+                        if let Err(e) = tdlib::functions::set_chat_draft_message(
+                            prev_chat.id(),
+                            None,
+                            draft_message,
+                            client_id,
+                        )
+                        .await
+                        {
+                            log::warn!("Error setting a draft message: {:?}", e);
+                        }
+                    });
+                }
+            }
+        }
+
         let mut bindings = imp.bindings.borrow_mut();
         while let Some(binding) = bindings.pop() {
             binding.unwatch();
         }
+        drop(bindings);
+
+        // Set the new chat before loading its draft so reply previews resolve from the new chat.
+        imp.is_switching_chat.set(true);
+        imp.chat.set(chat);
 
         if let Some(chat) = chat {
             if let Some(draft_message) = chat.draft_message() {
@@ -839,10 +966,12 @@ impl ChatActionBar {
                 Some(chat),
             );
 
-            bindings.push(restriction_label_binding);
+            imp.bindings.borrow_mut().push(restriction_label_binding);
+        } else {
+            self.reset();
         }
 
-        imp.chat.set(chat);
+        imp.is_switching_chat.set(false);
 
         self.update_stack_page();
         self.update_signal_groups();

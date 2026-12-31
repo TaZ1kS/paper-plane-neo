@@ -35,6 +35,7 @@ mod imp {
         pub(super) pending_scroll_offset_from_bottom: Cell<Option<f64>>,
         pub(super) viewed_message_ids: RefCell<HashSet<i64>>,
         pub(super) viewed_message_ids_changed: Cell<bool>,
+        pub(super) viewed_flush_scheduled: Cell<bool>,
         #[template_child]
         pub(super) window_title: TemplateChild<adw::WindowTitle>,
         #[template_child]
@@ -388,6 +389,24 @@ impl ChatHistory {
         let imp = self.imp();
         if imp.viewed_message_ids.borrow_mut().insert(message_id) {
             imp.viewed_message_ids_changed.set(true);
+            self.schedule_view_messages();
+        }
+    }
+
+    fn schedule_view_messages(&self) {
+        let imp = self.imp();
+        if !imp.viewed_flush_scheduled.replace(true) {
+            glib::timeout_add_local_once(
+                std::time::Duration::from_millis(150),
+                clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move || {
+                        obj.imp().viewed_flush_scheduled.set(false);
+                        obj.view_messages();
+                    }
+                ),
+            );
         }
     }
 
@@ -433,9 +452,15 @@ impl ChatHistory {
         let imp = self.imp();
 
         if let Some(chat) = old_chat {
-            chat.disconnect(imp.chat_handler.replace(None).unwrap());
+            if let Some(handler) = imp.chat_handler.take() {
+                chat.disconnect(handler);
+            }
             perform_chat_action(chat.as_ref(), tdlib::functions::close_chat);
         }
+
+        // Never leak viewed message IDs from the previous chat into the next one.
+        imp.viewed_message_ids.borrow_mut().clear();
+        imp.viewed_message_ids_changed.set(false);
 
         if let Some(chat) = chat {
             self.action_set_enabled(
@@ -534,6 +559,28 @@ impl ChatHistory {
 
                     obj.imp().is_loading_messages.set(false);
 
+                    if let Some(chat) = obj.chat() {
+                        if chat.unread_count() > 0 || chat.is_marked_as_unread() {
+                            if let Some(last_msg) = chat.last_message() {
+                                obj.add_to_viewed_message_ids(last_msg.id());
+                            }
+                            if chat.is_marked_as_unread() {
+                                let chat_id = chat.id();
+                                let client_id = chat.session_().client_().id();
+                                utils::spawn(async move {
+                                    if let Err(e) =
+                                        tdlib::functions::toggle_chat_is_marked_as_unread(
+                                            chat_id, false, client_id,
+                                        )
+                                        .await
+                                    {
+                                        log::warn!("Failed to clear marked-as-unread: {:?}", e);
+                                    }
+                                });
+                            }
+                        }
+                    }
+
                     obj.view_messages();
                 }
             ));
@@ -544,6 +591,9 @@ impl ChatHistory {
                 move |_, msg| {
                     if msg.is_outgoing() {
                         obj.imp().background.animate();
+                    }
+                    if obj.is_mapped() && obj.parent_window().is_none_or(|w| w.is_active()) {
+                        obj.add_to_viewed_message_ids(msg.id());
                     }
                 }
             ));
@@ -723,16 +773,29 @@ impl ChatHistory {
         if imp.viewed_message_ids_changed.get() {
             imp.viewed_message_ids_changed.set(false);
 
-            let chat = self.chat().unwrap();
-            let chat_id = chat.id();
-            let client_id = chat.session_().client_().id();
+            let Some(chat) = self.chat() else {
+                return;
+            };
             let viewed_message_ids =
                 Vec::from_iter(imp.viewed_message_ids.borrow().iter().copied());
+            if viewed_message_ids.is_empty() {
+                return;
+            }
+            let chat_id = chat.id();
+            let client_id = chat.session_().client_().id();
 
             utils::spawn(async move {
-                tdlib::functions::view_messages(chat_id, viewed_message_ids, None, true, client_id)
-                    .await
-                    .unwrap();
+                if let Err(e) = tdlib::functions::view_messages(
+                    chat_id,
+                    viewed_message_ids,
+                    None,
+                    true,
+                    client_id,
+                )
+                .await
+                {
+                    log::warn!("Failed to mark messages as viewed: {:?}", e);
+                }
             });
         }
     }
@@ -747,7 +810,9 @@ where
         #[weak]
         chat,
         async move {
-            op(chat.id(), chat.session_().client_().id()).await.unwrap();
+            if let Err(e) = op(chat.id(), chat.session_().client_().id()).await {
+                log::warn!("Chat action failed: {:?}", e);
+            }
         }
     ));
 }

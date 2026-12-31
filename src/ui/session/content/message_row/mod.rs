@@ -65,6 +65,7 @@ mod imp {
     pub(crate) struct Row {
         /// A `model::Message` or `SponsoredMessage`
         pub(super) message: RefCell<Option<glib::Object>>,
+        pub(super) content_handler_id: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) content: RefCell<Option<gtk::Widget>>,
         pub(super) avatar: RefCell<Option<ui::Avatar>>,
     }
@@ -84,6 +85,9 @@ mod imp {
             });
             klass.install_action("message-row.copy", None, move |widget, _, _| {
                 widget.copy_text()
+            });
+            klass.install_action("message-row.select-text", None, move |widget, _, _| {
+                widget.show_select_text_dialog()
             });
             klass.install_action("message-row.forward", None, move |widget, _, _| {
                 widget.show_forward_dialog()
@@ -143,6 +147,15 @@ mod imp {
         }
 
         fn dispose(&self) {
+            if let (Some(msg_obj), Some(handler_id)) = (
+                self.message.borrow().as_ref(),
+                self.content_handler_id.take(),
+            ) {
+                if let Some(msg) = msg_obj.downcast_ref::<model::Message>() {
+                    msg.disconnect(handler_id);
+                }
+            }
+
             if let Some(avatar) = self.avatar.borrow().as_ref() {
                 avatar.unparent();
             }
@@ -211,11 +224,11 @@ impl Row {
         }
     }
 
-    fn copy_text(&self) {
+    fn extract_message_text(&self) -> String {
         let Ok(message) = self.message().downcast::<model::Message>() else {
-            return;
+            return String::new();
         };
-        let text = match message.content().0 {
+        match message.content().0 {
             tdlib::enums::MessageContent::MessageText(d) => d.text.text,
             tdlib::enums::MessageContent::MessagePhoto(d) => d.caption.text,
             tdlib::enums::MessageContent::MessageVideo(d) => d.caption.text,
@@ -224,19 +237,82 @@ impl Row {
             tdlib::enums::MessageContent::MessageAudio(d) => d.caption.text,
             tdlib::enums::MessageContent::MessageVoiceNote(d) => d.caption.text,
             _ => String::new(),
-        };
+        }
+    }
+
+    fn copy_text(&self) {
+        let text = self.extract_message_text();
         if !text.is_empty() {
             self.clipboard().set_text(&text);
             haptics::trigger("button-pressed");
-        if let Some(overlay) = self
-            .root()
-            .and_then(|r| r.upcast::<gtk::Widget>().downcast::<ui::Window>().ok())
-            .and_then(|w| w.content())
-            .and_then(|c| c.downcast::<adw::ToastOverlay>().ok())
+            if let Some(overlay) = self
+                .root()
+                .and_then(|r| r.upcast::<gtk::Widget>().downcast::<ui::Window>().ok())
+                .and_then(|w| w.content())
+                .and_then(|c| c.downcast::<adw::ToastOverlay>().ok())
             {
                 overlay.add_toast(adw::Toast::new(&gettext("Copied to clipboard")));
             }
         }
+    }
+
+    fn show_select_text_dialog(&self) {
+        let text = self.extract_message_text();
+        if text.is_empty() {
+            return;
+        }
+        let Some(window) = self.root().and_then(|r| r.downcast::<gtk::Window>().ok()) else {
+            return;
+        };
+
+        let dialog = adw::Dialog::builder()
+            .title(gettext("Select Text"))
+            .content_width(340)
+            .content_height(320)
+            .build();
+
+        let toolbar_view = adw::ToolbarView::new();
+        let header = adw::HeaderBar::new();
+        let copy_all = gtk::Button::builder()
+            .label(gettext("Copy All"))
+            .build();
+        copy_all.add_css_class("suggested-action");
+        let text_for_copy = text.clone();
+        copy_all.connect_clicked(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            dialog,
+            move |_| {
+                obj.clipboard().set_text(&text_for_copy);
+                haptics::trigger("button-pressed");
+                dialog.close();
+            }
+        ));
+        header.pack_end(&copy_all);
+        toolbar_view.add_top_bar(&header);
+
+        let scrolled = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .build();
+        let label = gtk::Label::builder()
+            .label(&text)
+            .selectable(true)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .xalign(0.0)
+            .yalign(0.0)
+            .margin_top(16)
+            .margin_bottom(16)
+            .margin_start(16)
+            .margin_end(16)
+            .build();
+        scrolled.set_child(Some(&label));
+        toolbar_view.set_content(Some(&scrolled));
+        dialog.set_child(Some(&toolbar_view));
+
+        dialog.present(Some(&window));
     }
 
     fn show_forward_dialog(&self) {
@@ -385,6 +461,16 @@ impl Row {
             return;
         }
 
+        // Disconnect previous message content listener before swapping (#263).
+        if let (Some(prev_obj), Some(handler_id)) = (
+            imp.message.borrow().as_ref(),
+            imp.content_handler_id.take(),
+        ) {
+            if let Some(prev_msg) = prev_obj.downcast_ref::<model::Message>() {
+                prev_msg.disconnect(handler_id);
+            }
+        }
+
         if let Some(message) = message.downcast_ref::<model::Message>() {
             let show_avatar = if message.is_outgoing() {
                 false
@@ -451,6 +537,18 @@ impl Row {
 
         self.update_content(message.clone());
 
+        if let Some(msg) = message.downcast_ref::<model::Message>() {
+            let handler_id = msg.connect_content_notify(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |msg| {
+                    obj.update_content(msg.clone().upcast());
+                    obj.update_actions();
+                }
+            ));
+            imp.content_handler_id.replace(Some(handler_id));
+        }
+
         imp.message.replace(Some(message));
 
         // TODO: Update actions when needed (e.g. chat permissions change)
@@ -488,20 +586,9 @@ impl Row {
         self.action_set_enabled("message-row.edit", self.can_edit_message());
 
         if let Some(message) = self.message().downcast_ref::<model::Message>() {
-            let has_text = matches!(
-                message.content().0,
-                tdlib::enums::MessageContent::MessageText(ref d) if !d.text.text.is_empty()
-            ) || matches!(
-                message.content().0,
-                tdlib::enums::MessageContent::MessagePhoto(ref d) if !d.caption.text.is_empty()
-            ) || matches!(
-                message.content().0,
-                tdlib::enums::MessageContent::MessageVideo(ref d) if !d.caption.text.is_empty()
-            ) || matches!(
-                message.content().0,
-                tdlib::enums::MessageContent::MessageDocument(ref d) if !d.caption.text.is_empty()
-            );
+            let has_text = !self.extract_message_text().is_empty();
             self.action_set_enabled("message-row.copy", has_text);
+            self.action_set_enabled("message-row.select-text", has_text);
             self.action_set_enabled("message-row.forward", true);
             self.action_set_enabled("message-row.react", true);
             self.action_set_enabled("message-row.delete", message.can_be_deleted_only_for_self());
@@ -511,6 +598,7 @@ impl Row {
             );
         } else {
             self.action_set_enabled("message-row.copy", false);
+            self.action_set_enabled("message-row.select-text", false);
             self.action_set_enabled("message-row.forward", false);
             self.action_set_enabled("message-row.react", false);
             self.action_set_enabled("message-row.delete", false);

@@ -528,19 +528,19 @@ impl Row {
 
             if let Some(actions) = chat.actions().last().map(|a| strings::chat_action(&a)) {
                 label.set_text(Some(&actions));
-                label.remove_css_class("dim-label");
+                label.remove_css_class("dim-subtitle");
                 label.add_css_class("accent");
             } else if let Some(draft_message) =
                 chat.draft_message().map(|d| draft_message_text(d.0))
             {
                 label.set_text(Some(&draft_message));
-                label.add_css_class("dim-label");
+                label.add_css_class("dim-subtitle");
                 label.remove_css_class("accent");
             } else if let Some(last_message) =
                 chat.last_message().map(|m| strings::message_content(&m))
             {
                 label.set_text(Some(&last_message));
-                label.add_css_class("dim-label");
+                label.add_css_class("dim-subtitle");
                 label.remove_css_class("accent");
             } else {
                 label.set_text(None);

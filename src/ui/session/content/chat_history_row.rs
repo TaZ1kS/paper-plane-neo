@@ -9,7 +9,6 @@ use gtk::glib;
 use crate::model;
 use crate::strings;
 use crate::ui;
-use crate::utils;
 
 mod imp {
     use super::*;
@@ -71,7 +70,13 @@ mod imp {
 
     impl ChatHistoryRow {
         fn perform_history_action<F: Fn(&ui::ChatHistory, i64)>(&self, op: F) {
-            let chat_history = utils::ancestor::<_, ui::ChatHistory>(&*self.obj());
+            let Some(chat_history) = self
+                .obj()
+                .ancestor(ui::ChatHistory::static_type())
+                .and_downcast::<ui::ChatHistory>()
+            else {
+                return;
+            };
 
             if let Some(item) = &*self.item.borrow() {
                 if let Some(item) = item.downcast_ref::<model::ChatHistoryItem>() {

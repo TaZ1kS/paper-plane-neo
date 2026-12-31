@@ -140,7 +140,7 @@ impl ui::MessageBaseExt for MessageSticker {
                 );
                 (sticker, looped, true)
             }
-            _ => unreachable!(),
+            _ => return,
         };
 
         // TODO: that should be handled a bit better in the future

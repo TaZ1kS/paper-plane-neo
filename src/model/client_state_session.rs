@@ -304,10 +304,11 @@ impl ClientStateSession {
 
         glib::spawn_future_local(async move {
             while let Ok(file) = receiver.recv().await {
-                if !file.local.is_downloading_active {
+                let done = !file.local.is_downloading_active;
+                f(file);
+                if done {
                     break;
                 }
-                f(file);
             }
         });
 
@@ -386,8 +387,9 @@ impl ClientStateSession {
             // an error in the `SyncSender::send()` function if
             // `default-return glib::Continue(false)` is used. In the latter case, the Receiver
             // will be detached from the main context, which will cause the sending to fail.
-            entry.get_mut();
-            // .retain(|sender| sender.send(file.clone()).is_ok());
+            entry
+                .get_mut()
+                .retain(|sender| sender.try_send(file.clone()).is_ok());
 
             if !file.local.is_downloading_active || entry.get().is_empty() {
                 entry.remove();
@@ -436,6 +438,7 @@ impl ClientStateSession {
             ChatAction(ref data) => self.chat(data.chat_id).handle_update(update),
             MessageContent(ref data) => self.chat(data.chat_id).handle_update(update),
             MessageEdited(ref data) => self.chat(data.chat_id).handle_update(update),
+            MessageInteractionInfo(ref data) => self.chat(data.chat_id).handle_update(update),
             MessageMentionRead(ref data) => self.chat(data.chat_id).handle_update(update),
             MessageSendSucceeded(ref data) => self.chat(data.message.chat_id).handle_update(update),
             NewMessage(ref data) => self.chat(data.message.chat_id).handle_update(update),

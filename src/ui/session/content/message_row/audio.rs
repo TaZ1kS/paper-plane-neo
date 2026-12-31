@@ -253,7 +253,7 @@ impl MessageAudio {
             }
         }
         if let Some(btn) = imp.play_button.borrow().as_ref() {
-            if file.local.is_downloading_completed {
+            if utils::is_valid_local_file(&file) {
                 let playing = imp
                     .media_file
                     .borrow()
@@ -310,7 +310,7 @@ impl MessageAudio {
             return;
         }
 
-        if file.local.is_downloading_completed && !file.local.path.is_empty() {
+        if utils::is_valid_local_file(&file) {
             self.start_playback(&file.local.path);
             return;
         }
@@ -339,7 +339,7 @@ impl MessageAudio {
                     if let Some(bar) = obj.imp().progress.borrow().as_ref() {
                         bar.set_fraction(frac);
                     }
-                    if updated.local.is_downloading_completed && !updated.local.path.is_empty() {
+                    if utils::is_valid_local_file(&updated) {
                         *obj.imp().is_downloading.borrow_mut() = false;
                         obj.start_playback(&updated.local.path);
                     }

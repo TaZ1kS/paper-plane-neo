@@ -84,6 +84,17 @@ mod imp {
                 _ => unimplemented!(),
             }
         }
+
+        fn dispose(&self) {
+            if let Some(source_id) = self.expire_source_id.take() {
+                source_id.remove();
+            }
+            if let (Some(old_message), Some(handler_id)) =
+                (self.message.upgrade(), self.handler_id.take())
+            {
+                old_message.disconnect(handler_id);
+            }
+        }
     }
 
     impl WidgetImpl for MessageLocation {}
@@ -193,7 +204,10 @@ impl MessageLocation {
                                         obj.imp().last_updated_label.set_label(&if minutes <= 1 {
                                             gettext("updated just now")
                                         } else if minutes < 60 {
-                                            gettext!("updated {} minutes ago", minutes)
+                                            gettext_f(
+                                                "updated {minutes} minutes ago",
+                                                &[("minutes", &minutes.to_string())],
+                                            )
                                         } else if minutes == 60 {
                                             gettext("updated an hour ago")
                                         } else {
