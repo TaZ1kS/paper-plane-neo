@@ -40,6 +40,7 @@ mod imp {
         pub(super) pending_prev_upper: Cell<f64>,
         pub(super) last_vadj_value: Cell<f64>,
         pub(super) last_dist_from_bottom: Cell<f64>,
+        pub(super) scroll_bottom_scheduled: Cell<bool>,
         pub(super) viewed_message_ids: RefCell<HashSet<i64>>,
         pub(super) viewed_message_ids_changed: Cell<bool>,
         pub(super) viewed_flush_scheduled: Cell<bool>,
@@ -423,7 +424,10 @@ mod imp {
                     };
 
                     if imp.is_auto_scrolling.get() {
-                        if at_bottom {
+                        if scrolling_up {
+                            imp.is_auto_scrolling.set(false);
+                            obj.set_sticky(false);
+                        } else if at_bottom {
                             imp.is_auto_scrolling.set(false);
                             obj.set_sticky(true);
                         }
@@ -509,22 +513,26 @@ mod imp {
                         if let Some(offset_from_bottom) =
                             imp.pending_scroll_offset_from_bottom.take()
                         {
-                            let new_val = (adj.upper() - offset_from_bottom)
-                                .clamp(0.0, (adj.upper() - adj.page_size()).max(0.0));
-                            imp.last_vadj_value.set(new_val);
-                            imp.last_dist_from_bottom
-                                .set((adj.upper() - adj.page_size() - new_val).max(0.0));
-                            adj.set_value(new_val);
+                            glib::idle_add_local_once(clone!(
+                                #[weak]
+                                obj,
+                                #[weak]
+                                adj,
+                                move || {
+                                    let imp = obj.imp();
+                                    let new_val = (adj.upper() - offset_from_bottom)
+                                        .clamp(0.0, (adj.upper() - adj.page_size()).max(0.0));
+                                    imp.last_vadj_value.set(new_val);
+                                    imp.last_dist_from_bottom
+                                        .set((adj.upper() - adj.page_size() - new_val).max(0.0));
+                                    adj.set_value(new_val);
+                                }
+                            ));
                         }
                     } else if (obj.sticky() || imp.is_auto_scrolling.get())
                         && !imp.is_loading_messages.get()
                     {
-                        imp.is_auto_scrolling.set(true);
-                        let target = (adj.upper() - adj.page_size()).max(0.0);
-                        imp.last_vadj_value.set(target);
-                        imp.last_dist_from_bottom.set(0.0);
-                        adj.set_value(target);
-                        imp.is_auto_scrolling.set(false);
+                        obj.schedule_scroll_to_bottom();
                     }
                 }
             ));
@@ -534,8 +542,8 @@ mod imp {
                 #[weak]
                 obj,
                 move |_| {
-                    if obj.sticky() {
-                        obj.scroll_down();
+                    if obj.sticky() && !obj.imp().is_loading_messages.get() {
+                        obj.schedule_scroll_to_bottom();
                     }
                 }
             ));
@@ -1488,15 +1496,7 @@ impl ChatHistory {
                         obj.imp().background.animate();
                         if in_active_view {
                             obj.set_sticky(true);
-                            glib::idle_add_local_once(clone!(
-                                #[weak]
-                                obj,
-                                move || {
-                                    if obj.sticky() {
-                                        obj.scroll_down();
-                                    }
-                                }
-                            ));
+                            obj.schedule_scroll_to_bottom();
                         }
                     }
                     if obj.is_mapped()
@@ -1583,6 +1583,20 @@ impl ChatHistory {
         let selection = gtk::NoSelection::new(Some(list_view_model));
         imp.list_view.set_model(Some(&selection));
         imp.model.replace(Some(model.clone()));
+
+        model.connect_items_changed(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |model, pos, _removed, added| {
+                if added > 0
+                    && pos + added == model.n_items()
+                    && obj.sticky()
+                    && !obj.imp().is_loading_messages.get()
+                {
+                    obj.schedule_scroll_to_bottom();
+                }
+            }
+        ));
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
@@ -2044,10 +2058,45 @@ impl ChatHistory {
         self.notify("sticky");
     }
 
+    fn snap_vadj_to_bottom(&self) {
+        let imp = self.imp();
+        if let Some(adj) = imp.list_view.vadjustment() {
+            let target = (adj.upper() - adj.page_size()).max(0.0);
+            if (target - adj.value()).abs() > 0.5 {
+                imp.is_auto_scrolling.set(true);
+                imp.last_vadj_value.set(target);
+                imp.last_dist_from_bottom.set(0.0);
+                adj.set_value(target);
+                imp.is_auto_scrolling.set(false);
+            } else {
+                imp.is_auto_scrolling.set(false);
+            }
+        } else {
+            imp.is_auto_scrolling.set(false);
+        }
+    }
+
+    fn schedule_scroll_to_bottom(&self) {
+        if self.imp().scroll_bottom_scheduled.replace(true) {
+            return;
+        }
+        glib::idle_add_local_once(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move || {
+                obj.imp().scroll_bottom_scheduled.set(false);
+                if obj.sticky() && !obj.imp().is_loading_messages.get() {
+                    obj.scroll_down();
+                }
+            }
+        ));
+    }
+
     fn scroll_down(&self) {
         let imp = self.imp();
 
         imp.is_auto_scrolling.set(true);
+        self.set_sticky(true);
 
         if let Some(model) = imp.list_view.model() {
             let n = model.n_items();
@@ -2056,14 +2105,22 @@ impl ChatHistory {
                     .scroll_to(n - 1, gtk::ListScrollFlags::NONE, None);
             }
         }
-        if let Some(adj) = imp.list_view.vadjustment() {
-            let target = (adj.upper() - adj.page_size()).max(0.0);
-            imp.last_vadj_value.set(target);
-            imp.last_dist_from_bottom.set(0.0);
-            adj.set_value(target);
-        }
-        imp.is_auto_scrolling.set(false);
-        self.set_sticky(true);
+
+        let ticks = Cell::new(0u8);
+        self.add_tick_callback(move |widget, _| {
+            if !widget.sticky() || widget.imp().is_loading_messages.get() {
+                widget.imp().is_auto_scrolling.set(false);
+                return glib::ControlFlow::Break;
+            }
+            let next = ticks.get() + 1;
+            ticks.set(next);
+            if next >= 2 {
+                widget.snap_vadj_to_bottom();
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
     }
 
     fn update_pinned_banner(&self) {
