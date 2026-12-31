@@ -21,7 +21,7 @@ apt-get install -y --no-install-recommends \
     blueprint-compiler gettext desktop-file-utils appstream libxml2-utils \
     libgtk-4-dev libadwaita-1-dev libshumate-dev librlottie-dev libglib2.0-dev \
     libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-gtk4 \
-    libssl-dev zlib1g-dev libc++1 libc++abi1 libunwind-19 dpkg-dev patchelf
+    libssl-dev zlib1g-dev libc++1 libc++abi1 libunwind-19 dpkg-dev patchelf librsvg2-common
 
 # Install current stable Rust via rustup (required by tdlib-rs 1.4.0 / let_chains).
 export RUSTUP_HOME=/opt/rustup

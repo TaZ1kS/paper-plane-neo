@@ -46,7 +46,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     blueprint-compiler gettext desktop-file-utils appstream libxml2-utils \
     libgtk-4-dev libadwaita-1-dev libshumate-dev librlottie-dev libglib2.0-dev \
     libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-gtk4 \
-    libssl-dev zlib1g-dev libc++1 libc++abi1 libunwind-19 dpkg-dev patchelf \
+    libssl-dev zlib1g-dev libc++1 libc++abi1 libunwind-19 dpkg-dev patchelf librsvg2-common \
     && rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
 ENV PATH="/opt/cargo/bin:${PATH}"
